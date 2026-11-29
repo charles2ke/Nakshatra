@@ -156,6 +156,12 @@ Ports shown are the local development ports (`launchSettings.json`, and the gate
 | **Media** | Uploads, sandboxed storage, background transcoding into renditions | `/api/media`, `/api/media/{id}/renditions/{rendition}` | `media.uploaded`, `media.transcoded` | `media.uploaded` |
 | **Notification** | Per-user notification inbox fed by domain events, delivered over email/SMS/webhooks | `/api/notifications`, `.../read`, `.../read-all` | — | `orders.created`, `orders.status-changed`, `payments.completed`, `supplychain.event-recorded`, `inventory.low`, `inventory.replenishment-ordered`, `media.transcoded`, `products.back-in-stock` |
 
+Legacy cart and saved-for-later lines without a currency are backfilled from Catalog on cart reads,
+without changing their stored prices. This assumes the product's currency has not changed since the
+line was saved; legacy lines do not record its original currency. If a lookup fails, the currency remains unknown and the portal
+does not show a subtotal or allow checkout until all active line currencies are known. Historical
+order snapshots are not backfilled.
+
 ## 5. Event-driven design
 
 Topic names are centralized in `Nakshatra.Shared.Messaging.Topics`. Every message is wrapped in an

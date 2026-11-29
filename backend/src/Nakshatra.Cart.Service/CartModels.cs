@@ -23,7 +23,7 @@ public record WishListView(string Id, string UserId, IReadOnlyList<WishListEntry
 public static class CartLines
 {
     /// <summary>Adds a quantity of a product to a cart line, merging with an existing line at the latest price.</summary>
-    public static void Add(List<CartItem> lines, string productId, string name, decimal price, string currency, int quantity)
+    public static void Add(List<CartItem> lines, string productId, string name, decimal price, string? currency, int quantity)
     {
         var existing = lines.FirstOrDefault(i => i.ProductId == productId);
         if (existing is null)

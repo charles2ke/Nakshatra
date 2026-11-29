@@ -320,6 +320,23 @@ test('a cart mixing currencies prices each line in its own currency and cannot b
   await expect(page.getByTestId('checkout-btn')).toBeEnabled();
 });
 
+test('unknown cart currencies are not shown as USD or allowed at checkout', async ({ page }) => {
+  await mockAllApis(page);
+  await injectCustomerPersona(page);
+  const unknown = { productId: 'legacy', name: 'Legacy', price: 42, quantity: 1, currency: null };
+  await page.route('**/api/cart/u1', route => route.fulfill({
+    json: { ...CART, items: [...CART.items, unknown], savedForLater: [unknown], currency: null },
+  }));
+  await page.goto('/cart');
+  await expect(page.getByTestId('cart-price-p1')).toHaveText('₹2,999.00');
+  await expect(page.getByTestId('cart-price-legacy')).toHaveText('42 (currency unavailable)');
+  await expect(page.getByTestId('saved-price-legacy')).toHaveText('42 (currency unavailable)');
+  await expect(page.getByTestId('cart-subtotal')).toHaveCount(0);
+  await expect(page.getByTestId('checkout-btn')).toBeDisabled();
+  await expect(page.getByTestId('checkout-btn')).toHaveAccessibleDescription(/currencies are unavailable/);
+  await page.screenshot({ path: ss('cart-unknown-currency'), fullPage: true });
+});
+
 test('address book adds, edits, defaults and removes addresses', async ({ page }) => {
   await mockAllApis(page);
   await injectCustomerPersona(page);

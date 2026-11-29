@@ -59,6 +59,8 @@
   "cart.decrease": "Reducir cantidad",
   "cart.subtotal": "Subtotal",
   "cart.mixedCurrencies": "Tu carrito tiene artículos con precios en distintas monedas, que no se pueden pagar juntos. Guarda algunos para más tarde para pagar el resto.",
+  "cart.unknownCurrency": "moneda no disponible",
+  "cart.unknownCurrencies": "Algunas monedas no están disponibles. Inténtalo de nuevo más tarde antes de pagar.",
   "cart.checkout": "Pagar",
   "cart.saveForLater": "Guardar para más tarde",
   "cart.moveToCart": "Mover al carrito",

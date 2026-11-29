@@ -59,6 +59,8 @@
   "cart.decrease": "Decrease quantity",
   "cart.subtotal": "Subtotal",
   "cart.mixedCurrencies": "Your cart has items priced in different currencies, which can't be checked out together. Save some for later to check out the rest.",
+  "cart.unknownCurrency": "currency unavailable",
+  "cart.unknownCurrencies": "Some item currencies are unavailable. Please try again later before checking out.",
   "cart.checkout": "Checkout",
   "cart.saveForLater": "Save for later",
   "cart.moveToCart": "Move to cart",

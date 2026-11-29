@@ -89,6 +89,25 @@ test('a delayed review refresh cannot undo a helpful vote', async ({ page }) => 
   await expect(page.getByTestId('review-helpful-r2')).toHaveCount(0);
 });
 
+test('a failed post-vote refresh preserves the committed vote', async ({ page }) => {
+  await mockAllApis(page);
+  await injectCustomerPersona(page);
+  let voted = false;
+  await page.route(/\/api\/products\/p1\/reviews(\?.*)?$/, route =>
+    voted ? route.fulfill({ status: 503 }) : route.fulfill({ json: REVIEWS }));
+  await page.route('**/api/products/p1/reviews/r2/helpful', route => {
+    voted = true;
+    return route.fulfill({ json: { ...REVIEWS[1], helpfulCount: 4, votedHelpful: true } });
+  });
+  await page.goto('/product/p1');
+  await expect(page.getByTestId('review-helpful-r2')).toBeVisible();
+  const refresh = page.waitForResponse(r => r.request().method() === 'GET' && r.url().includes('/reviews') && r.status() === 503);
+  await page.getByTestId('review-helpful-r2').click();
+  await (await refresh).finished();
+  await expect(page.getByTestId('review-helpful-thanks-r2')).toBeVisible();
+  await expect(page.getByTestId('review-helpful-count-r2')).toHaveText('4 people found this helpful');
+});
+
 /** Starts moving or removing wish-list item p2; removal goes through its confirmation. */
 async function startWishListChange(page: Page, kind: 'move' | 'remove') {
   if (kind === 'move') {
@@ -131,8 +150,8 @@ test('cart mutations block all conflicting controls until the whole cart respons
   await mockAllApis(page);
   await injectCustomerPersona(page);
   const pending = gate();
-  const cart = { ...CART, items: [...CART.items, { productId: 'p2', name: 'Gold Necklace', price: 15000, quantity: 1 }],
-    subtotal: 17999, savedForLater: [{ productId: 'p3', name: 'Diya', price: 999, quantity: 1 }] };
+  const cart = { ...CART, items: [...CART.items, { productId: 'p2', name: 'Gold Necklace', price: 15000, quantity: 1, currency: 'INR' }],
+    subtotal: 17999, savedForLater: [{ productId: 'p3', name: 'Diya', price: 999, quantity: 1, currency: 'INR' }] };
   await page.route('**/api/cart/u1', route => route.fulfill({ json: cart }));
   await page.route('**/api/cart/u1/items/p1', async route => {
     await pending.wait;

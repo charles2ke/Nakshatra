@@ -34,7 +34,7 @@ export interface Product {
   reviewCount?: number;
   createdAt?: string;
 }
-export interface CartItem { productId: string; name: string; price: number; quantity: number; currency?: string; }
+export interface CartItem { productId: string; name: string; price: number; quantity: number; currency?: string | null; }
 /** `currency` is null when the cart is empty or its lines are priced in different currencies. */
 export interface Cart { userId: string; items: CartItem[]; savedForLater?: CartItem[]; subtotal: number; currency?: string | null; }
 export type OrderStatus = 'Created'|'AwaitingPayment'|'Paid'|'Packed'|'Shipped'|'Delivered'|'Cancelled'|'ReturnRequested'|'Returned';

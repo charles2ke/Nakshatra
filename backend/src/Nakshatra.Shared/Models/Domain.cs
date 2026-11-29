@@ -74,7 +74,7 @@ public class CartItem
     public string Name { get; set; } = string.Empty;
     public decimal Price { get; set; }
     /// <summary>ISO 4217 code of <see cref="Price"/>, taken from the product.</summary>
-    public string Currency { get; set; } = "USD";
+    public string? Currency { get; set; }
     public int Quantity { get; set; }
 }
 
@@ -94,11 +94,12 @@ public class Cart : IEntity
     public decimal Subtotal => Items.Sum(i => i.Price * i.Quantity);
     /// <summary>
     /// Currency of <see cref="Subtotal"/>; null when the cart is empty or its lines are priced in
-    /// different currencies, which cannot be checked out together.
+    /// different or unknown currencies, which cannot be checked out together.
     /// </summary>
     [BsonIgnore]
     public string? Currency =>
-        Items.Select(i => i.Currency).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1 ? Items[0].Currency : null;
+        Items.Count > 0 && Items.All(i => !string.IsNullOrWhiteSpace(i.Currency))
+        && Items.Select(i => i.Currency).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1 ? Items[0].Currency : null;
 }
 
 public class WishListItem

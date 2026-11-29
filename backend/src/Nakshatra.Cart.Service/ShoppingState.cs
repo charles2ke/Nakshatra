@@ -1,4 +1,6 @@
+using System.Text.Json;
 using Nakshatra.Shared.Models;
+using Nakshatra.Shared.Http;
 using Nakshatra.Shared.Storage;
 using ShoppingCart = Nakshatra.Shared.Models.Cart;
 
@@ -9,6 +11,39 @@ public enum StateChange { Missing, Unchanged, Changed }
 /// <summary>Copy-on-write updates keep the cart's move receipts and changes to either document atomic.</summary>
 public static class ShoppingState
 {
+    public static async Task<ShoppingCart> LoadCartAsync(
+        IDocumentRepository<ShoppingCart> repository, CatalogClient catalog, string userId, CancellationToken ct)
+    {
+        var current = await repository.GetAsync(userId, ct);
+        if (current is null) return CartLines.Empty(userId);
+        var ids = current.Items.Concat(current.SavedForLater)
+            .Where(item => string.IsNullOrWhiteSpace(item.Currency))
+            .Select(item => item.ProductId).Distinct().ToList();
+        if (ids.Count == 0) return current;
+
+        var lookups = await Task.WhenAll(ids.Select(async id =>
+        {
+            try { return (Id: id, Product: await catalog.GetProductAsync(id, ct)); }
+            catch (Exception ex) when (ex is JsonException or NotSupportedException) { return (Id: id, Product: (Product?)null); }
+        }));
+        var currencies = lookups.Where(result => !string.IsNullOrWhiteSpace(result.Product?.Currency))
+            .ToDictionary(result => result.Id, result => result.Product!.Currency);
+        if (currencies.Count == 0) return current;
+
+        var (cart, _) = await ChangeCartAsync(repository, userId, false, cart =>
+        {
+            var changed = false;
+            foreach (var item in cart.Items.Concat(cart.SavedForLater))
+            {
+                if (!string.IsNullOrWhiteSpace(item.Currency) || !currencies.TryGetValue(item.ProductId, out var currency)) continue;
+                item.Currency = currency;
+                changed = true;
+            }
+            return changed ? StateChange.Changed : StateChange.Unchanged;
+        }, ct);
+        return cart ?? CartLines.Empty(userId);
+    }
+
     public static async Task<(ShoppingCart? Cart, bool Changed)> ChangeCartAsync(
         IDocumentRepository<ShoppingCart> repository, string userId, bool create,
         Func<ShoppingCart, StateChange> change, CancellationToken ct)

@@ -57,8 +57,9 @@ function ProductDetail({ productId }: { productId: string }) {
   const viewerVersion = useRef(0);
 
   useLayoutEffect(() => {
-    viewerVersion.current++;
-    return () => { viewerVersion.current++; };
+    const version = viewerVersion;
+    version.current++;
+    return () => { version.current++; };
   }, [userId]);
 
   const [questions, setQuestions] = useState<ProductQuestion[]>([]);
@@ -66,14 +67,14 @@ function ProductDetail({ productId }: { productId: string }) {
   const [answerDrafts, setAnswerDrafts] = useState<Record<string, string>>({});
   const [qaBusy, setQaBusy] = useState(false);
 
-  const loadReviews = useCallback(() => {
+  const loadReviews = useCallback((preserveOnError = false) => {
     const requestId = ++reviewRequestId.current;
     getReviews(productId, userId)
       .then(items => {
         if (reviewRequestId.current === requestId) setReviewData({ viewerId: userId, items });
       })
       .catch(() => {
-        if (reviewRequestId.current === requestId) setReviewData({ viewerId: userId, items: [] });
+        if (!preserveOnError && reviewRequestId.current === requestId) setReviewData({ viewerId: userId, items: [] });
       });
   }, [productId, userId]);
 
@@ -185,7 +186,7 @@ function ProductDetail({ productId }: { productId: string }) {
           ? { ...r, helpfulCount: updated.helpfulCount, votedHelpful: prev.viewerId === voterId || r.votedHelpful }
           : r)),
       }));
-      loadReviews();
+      loadReviews(true);
     } catch (e) { if (viewer === viewerVersion.current) showToast(errorMessage(e)); }
   }
 
