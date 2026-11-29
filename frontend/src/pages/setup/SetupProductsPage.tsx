@@ -20,7 +20,7 @@ export default function SetupProductsPage() {
   useEffect(() => { load(); }, []);
 
   function field(k: keyof typeof form) {
-    return { value: String((form as Record<string,unknown>)[k] ?? ''), onChange: (e: React.ChangeEvent<HTMLInputElement>) => setForm(f => ({ ...f, [k]: k === 'price' || k === 'stock' ? Number(e.target.value) : e.target.value })) };
+    return { disabled: busy, value: String((form as Record<string,unknown>)[k] ?? ''), onChange: (e: React.ChangeEvent<HTMLInputElement>) => setForm(f => ({ ...f, [k]: k === 'price' || k === 'stock' ? Number(e.target.value) : e.target.value })) };
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -59,6 +59,7 @@ export default function SetupProductsPage() {
           data-testid="product-form-currency"
           aria-label={t('setup.products.form.currency')}
           value={form.currency}
+          disabled={busy}
           onChange={e => setForm(f => ({ ...f, currency: e.target.value }))}
         >
           {currencies.map(c => <option key={c} value={c}>{c}</option>)}
@@ -66,8 +67,8 @@ export default function SetupProductsPage() {
         <input data-testid="product-form-stock" placeholder={t('setup.products.form.stock')} type="number" {...field('stock')} />
         <input data-testid="product-form-vendor-id" placeholder={t('setup.products.form.vendorId')} {...field('vendorId')} />
         <input data-testid="product-form-image-url" placeholder={t('setup.products.form.imageUrl')} {...field('imageUrl')} />
-        <button type="submit" data-testid="product-form-submit">{editId ? t('setup.products.update') : t('setup.products.create')}</button>
-        {editId && <button type="button" onClick={() => { setEditId(null); setForm(EMPTY); }}>{t('setup.products.cancel')}</button>}
+        <button type="submit" disabled={busy} data-testid="product-form-submit">{editId ? t('setup.products.update') : t('setup.products.create')}</button>
+        {editId && <button type="button" disabled={busy} onClick={() => { setEditId(null); setForm(EMPTY); }}>{t('setup.products.cancel')}</button>}
       </form>
       <table className="setup-table" data-testid="products-table">
         <thead><tr>
@@ -83,7 +84,7 @@ export default function SetupProductsPage() {
               <tr data-testid={`product-row-${p.id}`}>
                 <td>{p.name}</td><td>{p.category}</td><td data-testid={`product-price-${p.id}`}>{formatCurrency(p.price, p.currency)}</td><td>{p.stock}</td>
                 <td>
-                  <button data-testid={`edit-product-${p.id}`} onClick={() => { setEditId(p.id); const {id,...rest}=p; setForm(rest); }}>{t('setup.products.edit')}</button>
+                  <button disabled={busy} data-testid={`edit-product-${p.id}`} onClick={() => { setEditId(p.id); const {id,...rest}=p; setForm(rest); }}>{t('setup.products.edit')}</button>
                   <button
                     data-testid={`delete-product-${p.id}`}
                     disabled={busy}

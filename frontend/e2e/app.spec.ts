@@ -145,6 +145,30 @@ test('admins price products in a chosen currency and confirm before deleting', a
   expect(deletes).toEqual(['/api/products/p2']);
 });
 
+test('product edits are disabled while deletion is pending', async ({ page }) => {
+  await mockAllApis(page);
+  await injectAdminPersona(page);
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/products/p1', async route => {
+    if (route.request().method() !== 'DELETE') return route.fallback();
+    await pending;
+    await route.fulfill({ status: 204 });
+  });
+  await page.goto('/setup/products');
+  await page.getByTestId('edit-product-p1').click();
+  await page.getByTestId('delete-product-p1').click();
+  await page.getByTestId('delete-product-p1-confirm').click();
+  await expect(page.getByTestId('edit-product-p2')).toBeDisabled();
+  await expect(page.getByTestId('product-form-name')).toBeDisabled();
+  await expect(page.getByTestId('product-form-currency')).toBeDisabled();
+  await expect(page.getByTestId('product-form-submit')).toBeDisabled();
+  release();
+  await expect(page.getByTestId('edit-product-p2')).toBeEnabled();
+  await page.getByTestId('edit-product-p2').click();
+  await expect(page.getByTestId('product-form-name')).toHaveValue('Gold Necklace');
+});
+
 test('fulfillment page shows shipments board', async ({ page }) => {
   await mockAllApis(page);
   await injectFulfillmentPersona(page);
