@@ -35,8 +35,9 @@ export const USERS = [
 
 export const CART = {
   userId: 'u1',
-  items: [{ productId: 'p1', name: 'Silk Saree', price: 2999, quantity: 1 }],
+  items: [{ productId: 'p1', name: 'Silk Saree', price: 2999, quantity: 1, currency: 'INR' }],
   subtotal: 2999,
+  currency: 'INR',
 };
 
 export const ORDER = {
@@ -322,13 +323,23 @@ export async function mockAllApis(page: Page) {
     else route.fulfill({ json: PRODUCTS[0] });
   });
 
-  await page.route('**/api/products/*/reviews', route => {
-    if (route.request().method() === 'GET') route.fulfill({ json: REVIEWS });
-    else route.fulfill({ status: 201, json: { ...REVIEWS[0], id: 'r-new', title: 'Great buy' } });
+  // Reviews follow the catalog's rules: each shopper's helpful vote counts once and is remembered by the
+  // service, which tells a viewer about their own votes but never who else voted.
+  const helpfulVoters = new Map<string, Set<string>>();
+  const reviewFor = (review: (typeof REVIEWS)[number], viewer: string | null) => {
+    const voters = helpfulVoters.get(review.id) ?? new Set<string>();
+    return { ...review, helpfulCount: review.helpfulCount + voters.size, votedHelpful: !!viewer && voters.has(viewer) };
+  };
+  await page.route(/\/api\/products\/[^/]+\/reviews(\?.*)?$/, route => {
+    if (route.request().method() !== 'GET') return route.fulfill({ status: 201, json: { ...REVIEWS[0], id: 'r-new', title: 'Great buy' } });
+    const viewer = new URL(route.request().url()).searchParams.get('userId');
+    return route.fulfill({ json: REVIEWS.map(r => reviewFor(r, viewer)) });
   });
   await page.route('**/api/products/*/reviews/*/helpful', route => {
     const review = REVIEWS.find(r => r.id === segments(route)[5]) ?? REVIEWS[0];
-    route.fulfill({ json: { ...review, helpfulCount: review.helpfulCount + 1 } });
+    const { userId } = route.request().postDataJSON() as { userId: string };
+    helpfulVoters.set(review.id, (helpfulVoters.get(review.id) ?? new Set<string>()).add(userId));
+    return route.fulfill({ json: reviewFor(review, userId) });
   });
   await page.route('**/api/products/categories', route => route.fulfill({ json: ['Clothing', 'Home', 'Jewelry'] }));
 

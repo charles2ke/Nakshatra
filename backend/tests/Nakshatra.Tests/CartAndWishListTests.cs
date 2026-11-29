@@ -88,6 +88,61 @@ public class CartAndWishListTests
     }
 
     [Fact]
+    public async Task Cart_lines_keep_their_product_currency_and_a_mixed_cart_has_no_single_currency()
+    {
+        var userId = $"user-{Guid.NewGuid():N}";
+        var saree = new Product { Id = $"p-{Guid.NewGuid():N}", Name = "Saree", Price = 2999m, Currency = "INR", Stock = 3 };
+        var lamp = new Product { Id = $"p-{Guid.NewGuid():N}", Name = "Lamp", Price = 42m, Stock = 3 };
+        var catalog = new FakeCatalog(saree, lamp);
+        using var cartService = CartServiceOver(catalog);
+        using var client = cartService.CreateClient();
+
+        var added = await client.PostAsJsonAsync($"/api/cart/{userId}/items", new { productId = saree.Id, quantity = 1 });
+        var saved = await client.PostAsync($"/api/cart/{userId}/items/{saree.Id}/save-for-later", null);
+        await client.PostAsJsonAsync($"/api/cart/{userId}/items", new { productId = lamp.Id, quantity = 1 });
+        catalog.Down = true;
+        var moved = await client.PostAsync($"/api/cart/{userId}/saved/{saree.Id}/move-to-cart", null);
+
+        var addedCart = (await added.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("cart");
+        Assert.Equal(("INR", "INR"), (addedCart.GetProperty("currency").GetString(), addedCart.GetProperty("items")[0].GetProperty("currency").GetString()));
+        var savedCart = await saved.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(JsonValueKind.Null, savedCart.GetProperty("currency").ValueKind);
+        Assert.Equal("INR", savedCart.GetProperty("savedForLater")[0].GetProperty("currency").GetString());
+        var mixed = await moved.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(JsonValueKind.Null, mixed.GetProperty("currency").ValueKind);
+        Assert.Equal(
+            new (string?, string?)[] { (lamp.Id, "USD"), (saree.Id, "INR") },
+            mixed.GetProperty("items").EnumerateArray().Select(i => (i.GetProperty("productId").GetString(), i.GetProperty("currency").GetString())));
+    }
+
+    [Fact]
+    public async Task Out_of_stock_wish_list_items_stay_on_the_list_instead_of_moving_to_the_cart()
+    {
+        var userId = $"user-{Guid.NewGuid():N}";
+        var kettle = new Product { Id = $"p-{Guid.NewGuid():N}", Name = "Kettle", Price = 50m, Currency = "EUR", Stock = 1 };
+        var catalog = new FakeCatalog(kettle);
+        using var cartService = CartServiceOver(catalog);
+        using var client = cartService.CreateClient();
+        var wishList = $"/api/wishlist/{userId}";
+        await client.PostAsJsonAsync($"{wishList}/items", new { productId = kettle.Id });
+
+        kettle.Stock = 0;
+        var soldOut = await client.PostAsync($"{wishList}/items/{kettle.Id}/move-to-cart", null);
+        var listAfterSoldOut = await client.GetFromJsonAsync<JsonElement>(wishList);
+        var cartAfterSoldOut = await client.GetFromJsonAsync<JsonElement>($"/api/cart/{userId}");
+        kettle.Stock = 2;
+        var restocked = await client.PostAsync($"{wishList}/items/{kettle.Id}/move-to-cart", null);
+
+        Assert.Equal(HttpStatusCode.Conflict, soldOut.StatusCode);
+        Assert.Equal("'Kettle' is out of stock.", (await soldOut.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+        Assert.Equal(1, listAfterSoldOut.GetProperty("items").GetArrayLength());
+        Assert.Equal(0, cartAfterSoldOut.GetProperty("items").GetArrayLength());
+        Assert.Equal(HttpStatusCode.OK, restocked.StatusCode);
+        var line = Assert.Single((await restocked.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("cart").GetProperty("items").EnumerateArray());
+        Assert.Equal((kettle.Id, "EUR", 1), (line.GetProperty("productId").GetString(), line.GetProperty("currency").GetString(), line.GetProperty("quantity").GetInt32()));
+    }
+
+    [Fact]
     public async Task Buy_now_orders_leave_the_cart_untouched()
     {
         var userId = $"user-{Guid.NewGuid():N}";
@@ -139,7 +194,7 @@ public class CartAndWishListTests
             {
                 services.AddSingleton<ICacheService, PassThroughCache>();
                 services.Route<CatalogClient>(() => new LambdaHttpMessageHandler(
-                    new FakeCatalog(new Product { Id = "legacy-product", Name = "Legacy", Price = 1m }).Respond));
+                    new FakeCatalog(new Product { Id = "legacy-product", Name = "Legacy", Price = 1m, Stock = 5 }).Respond));
                 services.AddSingleton<IDocumentRepository<CartEntity>>(carts);
                 services.AddSingleton<IDocumentRepository<WishList>>(lists);
             });

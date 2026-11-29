@@ -34,8 +34,9 @@ export interface Product {
   reviewCount?: number;
   createdAt?: string;
 }
-export interface CartItem { productId: string; name: string; price: number; quantity: number; }
-export interface Cart { userId: string; items: CartItem[]; savedForLater?: CartItem[]; subtotal: number; }
+export interface CartItem { productId: string; name: string; price: number; quantity: number; currency?: string; }
+/** `currency` is null when the cart is empty or its lines are priced in different currencies. */
+export interface Cart { userId: string; items: CartItem[]; savedForLater?: CartItem[]; subtotal: number; currency?: string | null; }
 export type OrderStatus = 'Created'|'AwaitingPayment'|'Paid'|'Packed'|'Shipped'|'Delivered'|'Cancelled'|'ReturnRequested'|'Returned';
 export type DeliverySpeed = 'Standard' | 'Expedited' | 'OneDay';
 export interface OrderItem { productId: string; name: string; price: number; quantity: number; }
@@ -142,8 +143,11 @@ export const getAlsoPurchased = (productId: string, limit = 5) => request<Produc
 export interface Review {
   id: string; productId: string; userId: string; title: string; body: string; rating: number; mediaIds: string[]; createdAt: string;
   verifiedPurchase?: boolean; helpfulCount?: number;
+  /** Whether the shopper the reviews were loaded for has voted this review helpful. */
+  votedHelpful?: boolean;
 }
-export const getReviews = (productId: string) => request<Review[]>(`/api/products/${productId}/reviews`);
+export const getReviews = (productId: string, userId?: string) =>
+  request<Review[]>(`/api/products/${productId}/reviews${userId ? `?userId=${encodeURIComponent(userId)}` : ''}`);
 export const createReview = (productId: string, body: { userId: string; title: string; body: string; rating: number }) =>
   request<Review>(`/api/products/${productId}/reviews`, { method: 'POST', body: JSON.stringify({ ...body, mediaIds: [] }) });
 export const voteReviewHelpful = (productId: string, reviewId: string, userId: string) =>

@@ -3,7 +3,7 @@ import type { Page } from '@playwright/test';
 import path from 'path';
 import {
   mockAllApis, mockAddressBook, injectCustomerPersona, injectAdminPersona, injectFulfillmentPersona, setPersonaAndReload,
-  ADDRESSES, DEAL_PRODUCT, ORDER, ORDER_STATUS, PRODUCTS, TRACE,
+  ADDRESSES, CART, DEAL_PRODUCT, ORDER, ORDER_STATUS, PRODUCTS, TRACE,
 } from './helpers';
 
 const ss = (name: string) => path.join('e2e', 'screenshots', `${name}.png`);
@@ -113,6 +113,33 @@ test('reviews can be filtered, sorted and voted helpful', async ({ page }) => {
   await page.getByTestId('reviews-section').screenshot({ path: ss('reviews-filter-helpful') });
 });
 
+test('the review service remembers helpful votes per shopper across reloads', async ({ page }) => {
+  await mockAllApis(page);
+  await injectCustomerPersona(page);
+  const reviewsFor = (userId: string) => page.waitForRequest(r => r.method() === 'GET'
+    && new URL(r.url()).pathname === '/api/products/p1/reviews' && new URL(r.url()).searchParams.get('userId') === userId);
+  const firstLoad = reviewsFor('u1');
+  await page.goto('/product/p1');
+  await firstLoad;
+  await page.getByTestId('review-helpful-r2').click();
+  await expect(page.getByTestId('review-helpful-thanks-r2')).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByTestId('review-helpful-thanks-r2')).toHaveText('Thank you for your feedback.');
+  await expect(page.getByTestId('review-helpful-r2')).toHaveCount(0);
+  await expect(page.getByTestId('review-helpful-count-r2')).toHaveText('4 people found this helpful');
+  await page.getByTestId('reviews-section').screenshot({ path: ss('reviews-helpful-remembered') });
+
+  // Another shopper has not voted, so they can still vote on both reviews.
+  const switched = reviewsFor('u2');
+  await page.getByTestId('persona-switcher-btn').click();
+  await page.getByTestId('persona-option-u2').click();
+  await switched;
+  await expect(page.getByTestId('review-helpful-r2')).toBeVisible();
+  await expect(page.getByTestId('review-helpful-r1')).toBeVisible();
+  await expect(page.getByTestId('review-helpful-thanks-r2')).toHaveCount(0);
+});
+
 test('shoppers ask questions and sellers answer them', async ({ page }) => {
   await mockAllApis(page);
   await injectCustomerPersona(page);
@@ -190,6 +217,10 @@ test('wish list shows price drops and moves items to the cart', async ({ page })
   await expect(page.getByTestId('nav-cart-badge')).toHaveText('2');
 
   await page.getByTestId('wishlist-remove-p4').click();
+  await expect(page.getByTestId('wishlist-remove-p4-panel')).toContainText('Remove "Pashmina Shawl" from your Wish List?');
+  await expect(page.getByTestId('wishlist-item-p4')).toBeVisible();
+  await page.screenshot({ path: ss('wishlist-remove-confirm'), fullPage: true });
+  await page.getByTestId('wishlist-remove-p4-confirm').click();
   await expect(page.getByTestId('wishlist-toast')).toHaveText('Removed "Pashmina Shawl" from your Wish List.');
   await expect(page.getByTestId('wishlist-item-p4')).toHaveCount(0);
 });
@@ -265,6 +296,30 @@ test('cart items can be saved for later and moved back', async ({ page }) => {
   await expect(page.getByTestId('saved-for-later')).toHaveCount(0);
 });
 
+test('a cart mixing currencies prices each line in its own currency and cannot be checked out', async ({ page }) => {
+  await mockAllApis(page);
+  await injectCustomerPersona(page);
+  const lamp = { productId: 'p5', name: 'Brass Lamp', price: 42, quantity: 1, currency: 'USD' };
+  await page.route('**/api/cart/u1', route => route.fulfill({ json: { ...CART, items: [...CART.items, lamp], subtotal: 3041, currency: null } }));
+  await page.route('**/api/cart/u1/items/p5/save-for-later', route => route.fulfill({ json: { ...CART, savedForLater: [lamp] } }));
+  await page.goto('/cart');
+
+  await expect(page.getByTestId('cart-price-p1')).toHaveText('₹2,999.00');
+  await expect(page.getByTestId('cart-price-p5')).toHaveText('$42.00');
+  await expect(page.getByTestId('cart-mixed-currencies')).toHaveText(
+    "Your cart has items priced in different currencies, which can't be checked out together. Save some for later to check out the rest.");
+  await expect(page.getByTestId('cart-subtotal')).toHaveCount(0);
+  await expect(page.getByTestId('checkout-btn')).toBeDisabled();
+  await expect(page.getByTestId('checkout-btn')).toHaveAccessibleDescription(/different currencies/);
+  await page.screenshot({ path: ss('cart-mixed-currencies'), fullPage: true });
+
+  await page.getByTestId('save-for-later-p5').click();
+  await expect(page.getByTestId('cart-mixed-currencies')).toHaveCount(0);
+  await expect(page.getByTestId('cart-subtotal')).toHaveText('Subtotal: ₹2,999.00');
+  await expect(page.getByTestId('saved-price-p5')).toHaveText('$42.00');
+  await expect(page.getByTestId('checkout-btn')).toBeEnabled();
+});
+
 test('address book adds, edits, defaults and removes addresses', async ({ page }) => {
   await mockAllApis(page);
   await injectCustomerPersona(page);
@@ -314,8 +369,19 @@ test('address book adds, edits, defaults and removes addresses', async ({ page }
   await expect(page.getByTestId('address-addr-new-1')).toContainText('Pune, MH, 400001');
   await page.screenshot({ path: ss('address-book'), fullPage: true });
 
+  await page.getByTestId('address-delete-addr-new-1').click();
+  await expect(page.getByTestId('address-delete-addr-new-1-panel')).toContainText("Remove this address? This can't be undone.");
+  await expect(page.getByTestId('address-delete-addr-new-1')).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.getByTestId('address-delete-addr-new-1-keep')).toBeFocused();
+  await page.screenshot({ path: ss('address-delete-confirm'), fullPage: true });
+  await page.getByTestId('address-delete-addr-new-1-keep').click();
+  await expect(page.getByTestId('address-delete-addr-new-1-panel')).toHaveCount(0);
+  await expect(page.getByTestId('address-delete-addr-new-1')).toBeFocused();
+  await expect(page.getByTestId('address-addr-new-1')).toBeVisible();
+
   const removed = apiCall(page, 'DELETE', '/api/users/u1/addresses/addr-new-1');
   await page.getByTestId('address-delete-addr-new-1').click();
+  await page.getByTestId('address-delete-addr-new-1-confirm').click();
   await removed;
   await expect(page.getByTestId('addresses-toast')).toHaveText('Address removed.');
   await expect(page.getByTestId('address-addr-new-1')).toHaveCount(0);
@@ -508,7 +574,8 @@ test('admins create, edit, switch off and delete coupons', async ({ page }) => {
   expect((await created).postDataJSON()).toEqual({
     code: 'FESTIVE50', description: '$50 off festive orders', kind: 'Fixed', value: 50, minSubtotal: 200, expiresAt: '2024-12-31T23:59:59Z', active: true,
   });
-  await expect(page.getByTestId('coupon-row-FESTIVE50')).toContainText('$50.00');
+  await expect(page.getByTestId('coupon-discount-FESTIVE50')).toHaveText('50');
+  await expect(page.getByTestId('coupon-min-subtotal-FESTIVE50')).toHaveText('200');
   await expect(page.getByTestId('coupon-row-FESTIVE50')).toContainText('Dec 31, 2024');
   await expect(page.getByTestId('coupon-form-code')).toHaveValue('');
 
@@ -536,8 +603,15 @@ test('admins create, edit, switch off and delete coupons', async ({ page }) => {
   await expect(page.getByTestId('coupon-status-SAVE5')).toHaveText('Active');
   await page.screenshot({ path: ss('setup-coupons'), fullPage: true });
 
+  await page.getByTestId('coupon-delete-FESTIVE50').click();
+  await expect(page.getByTestId('coupon-delete-FESTIVE50-panel')).toContainText("Delete coupon FESTIVE50? This can't be undone.");
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('coupon-delete-FESTIVE50-panel')).toHaveCount(0);
+  await expect(page.getByTestId('coupon-delete-FESTIVE50')).toBeFocused();
+
   const deleted = apiCall(page, 'DELETE', '/api/coupons/FESTIVE50');
   await page.getByTestId('coupon-delete-FESTIVE50').click();
+  await page.getByTestId('coupon-delete-FESTIVE50-confirm').click();
   await deleted;
   await expect(page.getByTestId('coupon-row-FESTIVE50')).toHaveCount(0);
 });

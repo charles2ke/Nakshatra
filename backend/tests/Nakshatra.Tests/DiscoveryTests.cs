@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Collections.Concurrent;
 using System.Linq.Expressions;
+using System.Runtime.CompilerServices;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -54,7 +55,8 @@ public class DiscoveryTests
 
     public sealed class MongoFactAttribute : FactAttribute
     {
-        public MongoFactAttribute()
+        public MongoFactAttribute([CallerFilePath] string? sourceFilePath = null, [CallerLineNumber] int sourceLineNumber = -1)
+            : base(sourceFilePath, sourceLineNumber)
         {
             if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("NAKSHATRA_TEST_MONGO")))
             {
@@ -134,6 +136,100 @@ public class DiscoveryTests
         Assert.Equal(voters.Length, stored.HelpfulCount);
         Assert.Equal(voters.OrderBy(x => x), stored.HelpfulVoterIds.OrderBy(x => x));
     }
+
+    [Fact]
+    public async Task Review_listings_tell_each_shopper_whether_they_voted_helpful_without_naming_voters()
+    {
+        using var catalog = TestHosts.Create<CatalogService>(NoOrderService);
+        using var client = catalog.CreateClient();
+        var product = await CreateProductAsync(client, stock: 3);
+        var review = await PostReviewAsync(client, product.Id, $"author-{Guid.NewGuid():N}", rating: 4);
+        var voterId = $"voter-{Guid.NewGuid():N}";
+
+        var vote = await client.PostAsJsonAsync($"/api/products/{product.Id}/reviews/{review.Id}/helpful", new { userId = voterId });
+
+        Assert.True((await vote.Content.ReadFromJsonAsync<ReviewView>(ServiceDefaults.JsonOptions))!.VotedHelpful);
+        foreach (var (viewerId, voted) in new (string?, bool)[] { (voterId, true), ($"voter-{Guid.NewGuid():N}", false), (null, false) })
+        {
+            var body = await client.GetStringAsync($"/api/products/{product.Id}/reviews?userId={viewerId}");
+            var listed = Assert.Single(JsonSerializer.Deserialize<List<ReviewView>>(body, ServiceDefaults.JsonOptions)!);
+            Assert.Equal(voted, listed.VotedHelpful);
+            Assert.Equal(1, listed.HelpfulCount);
+            Assert.DoesNotContain(voterId, body, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task Reviews_posted_while_the_order_service_is_down_are_verified_once_it_answers()
+    {
+        // A private review store: the retry worker of every other test host scans the shared one.
+        await AssertPendingVerificationAsync(services => services.AddSingleton<IDocumentRepository<Review>>(
+            new InMemoryDocumentRepository<Review>($"pending-reviews-{Guid.NewGuid():N}")));
+    }
+
+    [MongoFact]
+    public async Task Mongo_reviews_posted_while_the_order_service_is_down_are_verified_once_it_answers()
+    {
+        var client = new MongoClient(Environment.GetEnvironmentVariable("NAKSHATRA_TEST_MONGO"));
+        var databaseName = $"nakshatra_verify_{Guid.NewGuid():N}";
+        var database = client.GetDatabase(databaseName);
+        try
+        {
+            await AssertPendingVerificationAsync(services =>
+            {
+                services.AddSingleton(database);
+                services.AddSingleton<IDocumentRepository<Review>>(
+                    new MongoDocumentRepository<Review>(database, ServiceDefaults.CollectionNameFor(typeof(Review))));
+            });
+        }
+        finally
+        {
+            await client.DropDatabaseAsync(databaseName);
+        }
+    }
+
+    private static async Task AssertPendingVerificationAsync(Action<IServiceCollection> reviewStore)
+    {
+        var buyerId = $"user-{Guid.NewGuid():N}";
+        var productId = string.Empty;
+        var orderServiceUp = false;
+        using var catalog = TestHosts.Create<CatalogService>(services =>
+        {
+            reviewStore(services);
+            services.Route<OrderClient>(() => new LambdaHttpMessageHandler(request => !orderServiceUp
+                ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                : TestHosts.Json(request.RequestUri!.AbsolutePath.EndsWith(buyerId, StringComparison.Ordinal)
+                    ? new[] { new OrderEntity { UserId = buyerId, Status = OrderStatus.Delivered, Items = { new CartItem { ProductId = productId } } } }
+                    : Array.Empty<OrderEntity>())));
+        });
+        using var client = catalog.CreateClient();
+        productId = (await CreateProductAsync(client, stock: 3)).Id;
+        var fromBuyer = await PostReviewAsync(client, productId, buyerId, rating: 5);
+        var fromBrowser = await PostReviewAsync(client, productId, $"user-{Guid.NewGuid():N}", rating: 2, claimVerified: true);
+        var voterId = $"voter-{Guid.NewGuid():N}";
+        (await client.PostAsJsonAsync($"/api/products/{productId}/reviews/{fromBuyer.Id}/helpful", new { userId = voterId })).EnsureSuccessStatusCode();
+        var verifier = catalog.Services.GetRequiredService<ReviewVerifier>();
+
+        await verifier.ProcessAsync(CancellationToken.None);
+
+        Assert.All(new[] { fromBuyer, fromBrowser }, review => Assert.False(review.VerifiedPurchase));
+        Assert.All(await GetReviewsAsync(client, productId), review => Assert.True(review.VerificationPending));
+
+        orderServiceUp = true;
+        await verifier.ProcessAsync(CancellationToken.None);
+
+        var reviews = (await GetReviewsAsync(client, productId, voterId)).ToDictionary(r => r.Id);
+        Assert.True(reviews[fromBuyer.Id].VerifiedPurchase);
+        Assert.False(reviews[fromBrowser.Id].VerifiedPurchase);
+        Assert.All(reviews.Values, review => Assert.False(review.VerificationPending));
+        // Verification only touches its own fields, so the vote cast while it was pending survives.
+        Assert.Equal(1, reviews[fromBuyer.Id].HelpfulCount);
+        Assert.True(reviews[fromBuyer.Id].VotedHelpful);
+    }
+
+    private static async Task<List<ReviewView>> GetReviewsAsync(HttpClient catalog, string productId, string? viewerId = null)
+        => (await catalog.GetFromJsonAsync<List<ReviewView>>(
+            $"/api/products/{productId}/reviews?userId={viewerId}", ServiceDefaults.JsonOptions))!;
 
     [Fact]
     public async Task Questions_are_answered_by_shoppers_and_sellers()

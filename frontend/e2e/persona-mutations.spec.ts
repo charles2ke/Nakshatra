@@ -13,6 +13,16 @@ async function switchTo(page: Page, id: string) {
   await page.getByTestId(`persona-option-${id}`).click();
 }
 
+/** Starts moving or removing wish-list item p2; removal goes through its confirmation. */
+async function startWishListChange(page: Page, kind: 'move' | 'remove') {
+  if (kind === 'move') {
+    await page.getByTestId('wishlist-move-to-cart-p2').click();
+    return;
+  }
+  await page.getByTestId('wishlist-remove-p2').click();
+  await page.getByTestId('wishlist-remove-p2-confirm').click();
+}
+
 test('address form and pending mutation are isolated by user', async ({ page }) => {
   await mockAllApis(page);
   await injectCustomerPersona(page);
@@ -89,11 +99,11 @@ for (const kind of ['move', 'remove'] as const) {
         if (isOld) oldDone.release();
       });
       await page.goto('/wishlist');
-      await page.getByTestId(`wishlist-${kind === 'move' ? 'move-to-cart' : 'remove'}-p2`).click();
+      await startWishListChange(page, kind);
       await switchTo(page, 'u3');
       await expect(page.getByTestId('wishlist-item-p2')).toBeVisible();
       await expect(page.getByTestId('nav-cart-badge')).toHaveText('1');
-      await page.getByTestId(`wishlist-${kind === 'move' ? 'move-to-cart' : 'remove'}-p2`).click();
+      await startWishListChange(page, kind);
       await expect(page.getByTestId('wishlist-remove-p2')).toBeDisabled();
       const oldResponse = page.waitForResponse(response => response.url().includes('/api/wishlist/u1/items/p2'));
       old.release();

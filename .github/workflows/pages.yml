@@ -24,7 +24,7 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Switch the Pages source to GitHub Actions. While the repository is on
       # the legacy branch-based source, Pages publishes a Jekyll-rendered
       # README.md instead of the portal built below.
@@ -36,10 +36,10 @@ jobs:
           gh api -X POST "repos/$REPO/pages" -f build_type=workflow ||
             gh api -X PUT "repos/$REPO/pages" -f build_type=workflow ||
             echo "::warning::Could not set the Pages source to GitHub Actions; set Settings -> Pages -> Source to 'GitHub Actions' manually."
-      - uses: actions/configure-pages@v5
-      - uses: actions/setup-node@v4
+      - uses: actions/configure-pages@v6
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
@@ -50,7 +50,7 @@ jobs:
       # GitHub Pages has no SPA rewrite rule; serving index.html as the 404
       # page keeps client-side routes such as /search working on reload.
       - run: cp dist/index.html dist/404.html
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: frontend/dist
 
@@ -62,4 +62,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

@@ -29,6 +29,7 @@ export default function ProductPage() {
 
 function ProductDetail({ productId }: { productId: string }) {
   const { currentUser } = usePersona();
+  const userId = currentUser?.id;
   const { t, formatDate, formatNumber } = useLocale();
   const { syncCart } = useBadges();
   const navigate = useNavigate();
@@ -41,7 +42,10 @@ function ProductDetail({ productId }: { productId: string }) {
   const [stockAlert, setStockAlert] = useState<{ userId: string; subscribed: boolean } | null>(null);
   const [alertBusy, setAlertBusy] = useState(false);
 
-  const [reviews, setReviews] = useState<Review[]>([]);
+  // Reviews carry the viewer's own helpful votes, so remember whose view they are: switching persona
+  // never shows another shopper's votes.
+  const [reviewData, setReviewData] = useState<{ viewerId?: string; items: Review[] }>({ items: [] });
+  const reviews = reviewData.items;
   const [rating, setRating] = useState(5);
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
@@ -49,8 +53,6 @@ function ProductDetail({ productId }: { productId: string }) {
   const [reviewSort, setReviewSort] = useState<ReviewSort>('recent');
   const [starFilter, setStarFilter] = useState<number | null>(null);
   const [verifiedOnly, setVerifiedOnly] = useState(false);
-  // The service never reveals who voted, so remember this browser's votes as "userId:reviewId".
-  const [helpfulVotes, setHelpfulVotes] = useState<Set<string>>(() => new Set());
   const reviewRequestId = useRef(0);
 
   const [questions, setQuestions] = useState<ProductQuestion[]>([]);
@@ -60,23 +62,25 @@ function ProductDetail({ productId }: { productId: string }) {
 
   const loadReviews = useCallback(() => {
     const requestId = ++reviewRequestId.current;
-    getReviews(productId)
-      .then(nextReviews => {
-        if (reviewRequestId.current === requestId) setReviews(nextReviews);
+    getReviews(productId, userId)
+      .then(items => {
+        if (reviewRequestId.current === requestId) setReviewData({ viewerId: userId, items });
       })
       .catch(() => {
-        if (reviewRequestId.current === requestId) setReviews([]);
+        if (reviewRequestId.current === requestId) setReviewData({ viewerId: userId, items: [] });
       });
-  }, [productId]);
+  }, [productId, userId]);
 
   useEffect(() => {
     getProduct(productId).then(setProduct).catch(() => {});
     getAlsoPurchased(productId).then(setRecs).catch(() => {});
     getQuestions(productId).then(setQuestions).catch(() => {});
-    loadReviews();
-  }, [productId, loadReviews]);
+  }, [productId]);
 
-  const userId = currentUser?.id;
+  useEffect(() => {
+    loadReviews();
+  }, [loadReviews]);
+
   useEffect(() => {
     if (product) recordRecentlyViewed(userId, product.id);
   }, [product, userId]);
@@ -161,10 +165,15 @@ function ProductDetail({ productId }: { productId: string }) {
 
   async function handleHelpful(review: Review) {
     if (!currentUser) return;
+    const voterId = currentUser.id;
     try {
-      const updated = await voteReviewHelpful(productId, review.id, currentUser.id);
-      setReviews(prev => prev.map(r => (r.id === updated.id ? { ...r, helpfulCount: updated.helpfulCount } : r)));
-      setHelpfulVotes(prev => new Set(prev).add(`${currentUser.id}:${review.id}`));
+      const updated = await voteReviewHelpful(productId, review.id, voterId);
+      setReviewData(prev => ({
+        ...prev,
+        items: prev.items.map(r => (r.id === updated.id
+          ? { ...r, helpfulCount: updated.helpfulCount, votedHelpful: prev.viewerId === voterId || r.votedHelpful }
+          : r)),
+      }));
     } catch (e) { showToast(errorMessage(e)); }
   }
 
@@ -318,7 +327,7 @@ function ProductDetail({ productId }: { productId: string }) {
             <ul data-testid="reviews-list" className="reviews-list">
               {visibleReviews.map(review => {
                 const helpful = review.helpfulCount ?? 0;
-                const voted = !!currentUser && helpfulVotes.has(`${currentUser.id}:${review.id}`);
+                const voted = !!currentUser && reviewData.viewerId === currentUser.id && !!review.votedHelpful;
                 const canVote = !!currentUser && currentUser.id !== review.userId;
                 return (
                   <li key={review.id} data-testid={`review-${review.id}`} className="review">

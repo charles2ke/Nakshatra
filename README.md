@@ -89,14 +89,23 @@ The shopping experience follows the familiar large-marketplace patterns:
   page, star ratings on product cards, and search refinements for minimum rating, in-stock only,
   deals only and sort order (price, rating, newest).
 - **Product page** — reviews marked *Verified Purchase* (with a verified-only filter) and helpful
-  votes, customer questions and answers, *Notify me when available* for sold-out products,
-  *Add to Wish List* and *Buy Now* (checks out the single product without touching the cart).
-- **Cart and checkout** — *Save for later*, a wish list, an address book with a default address,
-  coupon codes, Standard / Expedited / One-Day delivery with an estimated delivery date, free
-  standard shipping above a threshold, and gift wrap with a gift message.
+  votes (the page remembers which reviews the shopper has already voted on), customer questions
+  and answers, *Notify me when available* for sold-out products, *Add to Wish List* and *Buy Now*
+  (checks out the single product without touching the cart). A review posted while the order
+  service is unreachable is checked again in the background and gets the badge once the purchase
+  is confirmed.
+- **Cart and checkout** — *Save for later*, a wish list (*Move to cart* refuses sold-out
+  products), an address book with a default address, coupon codes, Standard / Expedited / One-Day
+  delivery with an estimated delivery date, free standard shipping above a threshold, and gift wrap
+  with a gift message. Each line keeps its product's currency, and fees and coupons are not
+  converted, so a cart that mixes currencies must be split (save some lines for later) before
+  checkout.
 - **After purchase** — order search and status/time filters, estimated delivery on each order,
   *Buy it again*, and returns within 30 days of delivery: the fulfillment agent receives the
   return, which restocks the items and refunds the payment.
+
+Destructive actions — removing an address or a wish-list item, deleting a coupon or a product —
+ask for an inline confirmation first.
 
 ## Run the full stack
 
@@ -108,6 +117,9 @@ docker compose up --build
 - Gateway: http://localhost:5000 (health check at `/health`)
 
 ## Run pieces individually
+
+Prerequisites: the .NET 10 SDK and Node.js 26, the versions the Docker images and the Pages
+workflow build with.
 
 Backend (any service; the gateway expects services on ports 5001–5014):
 
@@ -140,6 +152,9 @@ npx playwright install --with-deps chromium
 npm run test:e2e                          # Playwright e2e, screenshots in e2e/screenshots
 ```
 
+The backend tests use xUnit v3 through the `xunit.v3.mtp-off` package, which keeps them on the
+VSTest runner that `dotnet test` uses by default.
+
 ## Configuration
 
 Every service reads configuration from `appsettings.json` and environment variables:
@@ -166,8 +181,9 @@ rolling back requires explicitly migrating the new documents back. MongoDB write
 acknowledgement; the in-memory fallback is shared only within one process. MongoDB's 16 MiB
 document limit applies to each address book.
 
-To run the address-book tests against MongoDB as well as the in-memory store, set
-`NAKSHATRA_TEST_MONGO` to a MongoDB connection string before running `dotnet test`.
+Several tests (address books, cart and wish-list moves, reviews and answers, stock alerts and
+rating aggregates) also have MongoDB variants. They are skipped unless `NAKSHATRA_TEST_MONGO` is
+set to a MongoDB connection string when you run `dotnet test`.
 
 ## External integrations
 
@@ -194,6 +210,7 @@ integration design.
 | Navigation only shows *Home* | No user is selected — pick one from the persona switcher in the header. |
 | A page says "access restricted" | The selected persona is not allowed on that route; switch to a persona from the table above. |
 | `docker compose up` fails on Kafka or Mongo | Ports 9092/27017/6379 are already in use locally, or the machine is low on memory. Stop the conflicting services or run individual projects instead — Mongo, Redis and Kafka are optional. |
+| `mongo` keeps restarting after pulling a newer version | The `mongo-data` volume was written by MongoDB 7, which MongoDB 9 cannot open. Run `docker compose down -v` to recreate the volumes — this deletes all local data, including uploaded media — or upgrade the data through MongoDB 8 first. Recreate the volumes the same way if Kafka fails to start with a `kafka-data` volume left by the old Bitnami image. |
 | Playwright fails with "browser not installed" | Run `npx playwright install --with-deps chromium` in `frontend/`. |
 | Locale shows English text after switching | The key is missing from that catalog; the app falls back to `en` and logs a one-time `console.warn` with the key name. |
 

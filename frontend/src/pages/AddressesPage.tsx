@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { getAddresses, createAddress, updateAddress, setDefaultAddress, deleteAddress, errorMessage } from '../api/client';
 import type { Address, AddressInput } from '../api/client';
+import ConfirmPanel from '../components/ConfirmPanel';
 import { usePersona } from '../context/PersonaContext';
 import { useLocale } from '../i18n/LocaleContext';
 import { useToast } from '../hooks/useToast';
@@ -35,6 +36,7 @@ function AddressBook() {
   const [editing, setEditing] = useState<Address | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState<string | null>(null);
   const userId = currentUser?.id;
 
   useEffect(() => {
@@ -94,6 +96,13 @@ function AddressBook() {
       await reload(currentUser.id);
     } catch (err) { showToast(errorMessage(err)); }
     finally { setBusy(false); }
+  }
+
+  async function handleDelete(id: string) {
+    if (!currentUser) return;
+    if (editing?.id === id) closeForm();
+    await handleAction(() => deleteAddress(currentUser.id, id), 'addresses.deleted');
+    setConfirmingDelete(null);
   }
 
   return (
@@ -173,12 +182,22 @@ function AddressBook() {
                   className="btn-secondary btn-small"
                   data-testid={`address-delete-${a.id}`}
                   disabled={busy}
-                  onClick={() => {
-                    if (editing?.id === a.id) closeForm();
-                    handleAction(() => deleteAddress(currentUser.id, a.id), 'addresses.deleted');
-                  }}
+                  aria-expanded={confirmingDelete === a.id}
+                  aria-controls={`address-delete-${a.id}-panel`}
+                  onClick={() => setConfirmingDelete(a.id)}
                 >{t('addresses.delete')}</button>
               </div>
+              {confirmingDelete === a.id && (
+                <ConfirmPanel
+                  id={`address-delete-${a.id}`}
+                  message={t('addresses.deleteConfirm')}
+                  confirmLabel={t('addresses.deleteYes')}
+                  keepLabel={t('addresses.deleteKeep')}
+                  busy={busy}
+                  onConfirm={() => handleDelete(a.id)}
+                  onKeep={() => setConfirmingDelete(null)}
+                />
+              )}
             </li>
           ))}
         </ul>

@@ -40,7 +40,7 @@ app.MapPost("/api/cart/{userId}/items", async (
 
     var (cart, _) = await ShoppingState.ChangeCartAsync(repo, userId, true, cart =>
     {
-        CartLines.Add(cart.Items, product.Id, product.Name, product.Price, request.Quantity);
+        CartLines.Add(cart.Items, product.Id, product.Name, product.Price, product.Currency, request.Quantity);
         return StateChange.Changed;
     }, ct);
     await publisher.PublishAsync(Topics.CartItemAdded, userId, new { userId, productId = product.Id, request.Quantity }, ct);
@@ -109,7 +109,7 @@ app.MapPost("/api/cart/{userId}/items/{productId}/save-for-later", async (
         var item = cart.Items.FirstOrDefault(i => i.ProductId == productId);
         if (item is null) return StateChange.Missing;
         cart.Items.Remove(item);
-        CartLines.Add(cart.SavedForLater, item.ProductId, item.Name, item.Price, item.Quantity);
+        CartLines.Add(cart.SavedForLater, item.ProductId, item.Name, item.Price, item.Currency, item.Quantity);
         return StateChange.Changed;
     }, ct);
     if (cart is null) return Results.NotFound();
@@ -138,7 +138,8 @@ app.MapPost("/api/cart/{userId}/saved/{productId}/move-to-cart", async (
         if (saved is null) return StateChange.Missing;
         quantity = saved.Quantity;
         cart.SavedForLater.Remove(saved);
-        CartLines.Add(cart.Items, productId, lookup.Product?.Name ?? saved.Name, lookup.Product?.Price ?? saved.Price, quantity);
+        CartLines.Add(cart.Items, productId, lookup.Product?.Name ?? saved.Name, lookup.Product?.Price ?? saved.Price,
+            lookup.Product?.Currency ?? saved.Currency, quantity);
         return StateChange.Changed;
     }, ct);
     if (cart is null) return Results.NotFound();
@@ -251,11 +252,14 @@ app.MapPost("/api/wishlist/{userId}/items/{productId}/move-to-cart", async (
             return Results.Json(new { error = "The catalog could not be reached right now. Please try again." }, statusCode: StatusCodes.Status503ServiceUnavailable);
         if (lookup.Product is not { } product)
             return Results.NotFound(new { error = $"Product '{productId}' is no longer available." });
+        // The wish list disables the button for out-of-stock items, but the stock may have changed since it loaded.
+        if (product.Stock <= 0)
+            return Results.Conflict(new { error = $"'{product.Name}' is out of stock.", productId = product.Id, available = 0 });
 
         (cart, added) = await ShoppingState.ChangeCartAsync(carts, userId, true, current =>
         {
             if (current.AppliedWishListMoves.Contains(moveId)) return StateChange.Unchanged;
-            CartLines.Add(current.Items, product.Id, product.Name, product.Price, 1);
+            CartLines.Add(current.Items, product.Id, product.Name, product.Price, product.Currency, 1);
             current.AppliedWishListMoves.Add(moveId);
             return StateChange.Changed;
         }, ct);

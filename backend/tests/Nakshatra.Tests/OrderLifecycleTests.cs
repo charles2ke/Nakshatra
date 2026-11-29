@@ -374,13 +374,14 @@ public partial class OrderLifecycleTests
     private static CardPaymentRequest CardPayment(OrderEntity order)
         => new(order.Id, order.UserId, order.Total, order.Currency, "Card", "4242424242424242", "Asha Customer", "12/34", "123");
 
-    private static async Task<Product> CreateProductAsync(HttpClient catalog, int stock)
+    private static async Task<Product> CreateProductAsync(HttpClient catalog, int stock, string currency = "USD")
     {
         var response = await catalog.PostAsJsonAsync("/api/products", new Product
         {
             Name = $"Lifecycle {Guid.NewGuid():N}",
             Category = "Electronics",
             Price = 100m,
+            Currency = currency,
             Stock = stock,
             VendorId = SeedData.VendorAuroraId
         }, ServiceDefaults.JsonOptions);

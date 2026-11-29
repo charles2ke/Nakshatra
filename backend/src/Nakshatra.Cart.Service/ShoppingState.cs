@@ -61,7 +61,7 @@ public static class ShoppingState
 
     private static CartItem Copy(CartItem item) => new()
     {
-        ProductId = item.ProductId, Name = item.Name, Price = item.Price, Quantity = item.Quantity
+        ProductId = item.ProductId, Name = item.Name, Price = item.Price, Currency = item.Currency, Quantity = item.Quantity
     };
 
     private static WishList Copy(WishList list) => new()
