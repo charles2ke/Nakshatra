@@ -193,14 +193,20 @@ public class DiscoveryTests
         var buyerId = $"user-{Guid.NewGuid():N}";
         var productId = string.Empty;
         var orderServiceUp = false;
+        var timeOut = false;
+        var lookups = 0;
         using var catalog = TestHosts.Create<CatalogService>(services =>
         {
             reviewStore(services);
-            services.Route<OrderClient>(() => new LambdaHttpMessageHandler(request => !orderServiceUp
-                ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
-                : TestHosts.Json(request.RequestUri!.AbsolutePath.EndsWith(buyerId, StringComparison.Ordinal)
+            services.Route<OrderClient>(() => new LambdaHttpMessageHandler(request =>
+            {
+                Interlocked.Increment(ref lookups);
+                if (timeOut) throw new TaskCanceledException();
+                return !orderServiceUp ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                    : TestHosts.Json(request.RequestUri!.AbsolutePath.EndsWith(buyerId, StringComparison.Ordinal)
                     ? new[] { new OrderEntity { UserId = buyerId, Status = OrderStatus.Delivered, Items = { new CartItem { ProductId = productId } } } }
-                    : Array.Empty<OrderEntity>())));
+                    : Array.Empty<OrderEntity>());
+            }));
         });
         using var client = catalog.CreateClient();
         productId = (await CreateProductAsync(client, stock: 3)).Id;
@@ -210,14 +216,25 @@ public class DiscoveryTests
         (await client.PostAsJsonAsync($"/api/products/{productId}/reviews/{fromBuyer.Id}/helpful", new { userId = voterId })).EnsureSuccessStatusCode();
         var verifier = catalog.Services.GetRequiredService<ReviewVerifier>();
 
-        await verifier.ProcessAsync(CancellationToken.None);
+        foreach (var timeout in new[] { false, true })
+        {
+            timeOut = timeout;
+            var before = lookups;
+            await verifier.ProcessAsync(CancellationToken.None);
+            Assert.Equal(1, lookups - before);
+            Assert.All(await GetReviewsAsync(client, productId), review =>
+            {
+                Assert.False(review.VerifiedPurchase);
+                Assert.True(review.VerificationPending);
+            });
+        }
 
-        Assert.All(new[] { fromBuyer, fromBrowser }, review => Assert.False(review.VerifiedPurchase));
-        Assert.All(await GetReviewsAsync(client, productId), review => Assert.True(review.VerificationPending));
-
+        timeOut = false;
         orderServiceUp = true;
+        var beforeRecovery = lookups;
         await verifier.ProcessAsync(CancellationToken.None);
 
+        Assert.Equal(2, lookups - beforeRecovery);
         var reviews = (await GetReviewsAsync(client, productId, voterId)).ToDictionary(r => r.Id);
         Assert.True(reviews[fromBuyer.Id].VerifiedPurchase);
         Assert.False(reviews[fromBrowser.Id].VerifiedPurchase);

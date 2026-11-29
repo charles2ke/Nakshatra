@@ -25,7 +25,8 @@ public sealed class ReviewVerifier(IDocumentRepository<Review> reviews, IService
         foreach (var review in pending)
         {
             var verified = await CatalogRules.IsVerifiedPurchaseAsync(orders, review.UserId, review.ProductId, ct);
-            if (verified is not null) await CompleteAsync(review.Id, verified.Value, ct);
+            if (verified is null) break;
+            await CompleteAsync(review.Id, verified.Value, ct);
         }
     }
 
