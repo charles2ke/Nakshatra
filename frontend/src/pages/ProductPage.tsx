@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
@@ -54,6 +54,12 @@ function ProductDetail({ productId }: { productId: string }) {
   const [starFilter, setStarFilter] = useState<number | null>(null);
   const [verifiedOnly, setVerifiedOnly] = useState(false);
   const reviewRequestId = useRef(0);
+  const viewerVersion = useRef(0);
+
+  useLayoutEffect(() => {
+    viewerVersion.current++;
+    return () => { viewerVersion.current++; };
+  }, [userId]);
 
   const [questions, setQuestions] = useState<ProductQuestion[]>([]);
   const [questionText, setQuestionText] = useState('');
@@ -148,16 +154,18 @@ function ProductDetail({ productId }: { productId: string }) {
   async function handleSubmitReview(e: FormEvent) {
     e.preventDefault();
     if (!product || !currentUser || !title.trim()) return;
+    const viewer = viewerVersion.current;
     setSubmitting(true);
     try {
       await createReview(product.id, { userId: currentUser.id, title: title.trim(), body: body.trim(), rating });
+      if (viewer !== viewerVersion.current) return;
       setTitle('');
       setBody('');
       setRating(5);
       showToast(t('reviews.submitted'));
       loadReviews();
     } catch {
-      showToast(t('reviews.submitFailed'));
+      if (viewer === viewerVersion.current) showToast(t('reviews.submitFailed'));
     } finally {
       setSubmitting(false);
     }
@@ -166,15 +174,19 @@ function ProductDetail({ productId }: { productId: string }) {
   async function handleHelpful(review: Review) {
     if (!currentUser) return;
     const voterId = currentUser.id;
+    const viewer = viewerVersion.current;
     try {
       const updated = await voteReviewHelpful(productId, review.id, voterId);
+      if (viewer !== viewerVersion.current) return;
+      reviewRequestId.current++;
       setReviewData(prev => ({
         ...prev,
         items: prev.items.map(r => (r.id === updated.id
           ? { ...r, helpfulCount: updated.helpfulCount, votedHelpful: prev.viewerId === voterId || r.votedHelpful }
           : r)),
       }));
-    } catch (e) { showToast(errorMessage(e)); }
+      loadReviews();
+    } catch (e) { if (viewer === viewerVersion.current) showToast(errorMessage(e)); }
   }
 
   async function handleAsk(e: FormEvent) {

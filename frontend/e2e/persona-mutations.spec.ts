@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { ADDRESSES, CART, injectCustomerPersona, mockAllApis } from './helpers';
+import { ADDRESSES, CART, REVIEWS, injectCustomerPersona, mockAllApis } from './helpers';
 
 function gate() {
   let release!: () => void;
@@ -12,6 +12,82 @@ async function switchTo(page: Page, id: string) {
   await page.getByTestId('persona-switcher-btn').click();
   await page.getByTestId(`persona-option-${id}`).click();
 }
+
+test('a previous shopper submission cannot reload their review view', async ({ page }) => {
+  await mockAllApis(page);
+  await injectCustomerPersona(page);
+  const pending = gate();
+  const submitted = gate();
+  let oldLoads = 0;
+  await page.route(/\/api\/products\/p1\/reviews(\?.*)?$/, async route => {
+    if (route.request().method() === 'POST') {
+      submitted.release();
+      await pending.wait;
+      return route.fulfill({ json: REVIEWS[0] });
+    }
+    const viewer = new URL(route.request().url()).searchParams.get('userId');
+    if (viewer === 'u1') oldLoads++;
+    return route.fulfill({ json: REVIEWS.map(r => ({ ...r, votedHelpful: viewer === 'u2' && r.id === 'r2' })) });
+  });
+  await page.goto('/product/p1');
+  await expect(page.getByTestId('review-helpful-r2')).toBeVisible();
+  await page.getByTestId('review-title').fill('Review from A');
+  await page.getByTestId('review-submit').click();
+  await submitted.wait;
+  await switchTo(page, 'u2');
+  await expect(page.getByTestId('review-helpful-thanks-r2')).toBeVisible();
+  const oldLoadsBeforeCompletion = oldLoads;
+  const response = page.waitForResponse(r => r.request().method() === 'POST' && r.url().includes('/reviews'));
+  pending.release();
+  await (await response).finished();
+  await expect(page.getByTestId('review-submit')).toBeEnabled();
+  expect(oldLoads).toBe(oldLoadsBeforeCompletion);
+  await expect(page.getByTestId('review-helpful-thanks-r2')).toBeVisible();
+});
+
+test('a delayed review refresh cannot undo a helpful vote', async ({ page }) => {
+  await mockAllApis(page);
+  await injectCustomerPersona(page);
+  const pending = gate();
+  const refreshStarted = gate();
+  let loads = 0;
+  let submitted = false;
+  let voted = false;
+  await page.route(/\/api\/products\/p1\/reviews(\?.*)?$/, async route => {
+    if (route.request().method() === 'POST') {
+      submitted = true;
+      return route.fulfill({ json: REVIEWS[0] });
+    }
+    const snapshot = REVIEWS.map(r => ({ ...r, votedHelpful: voted && r.id === 'r2', helpfulCount: r.helpfulCount + (voted && r.id === 'r2' ? 1 : 0) }));
+    loads++;
+    if (submitted && !voted) {
+      refreshStarted.release();
+      await pending.wait;
+    }
+    return route.fulfill({ json: snapshot });
+  });
+  await page.route('**/api/products/p1/reviews/r2/helpful', route => {
+    voted = true;
+    return route.fulfill({ json: { ...REVIEWS[1], helpfulCount: REVIEWS[1].helpfulCount + 1, votedHelpful: true } });
+  });
+  await page.goto('/product/p1');
+  await expect(page.getByTestId('review-helpful-r2')).toBeVisible();
+  await page.getByTestId('review-title').fill('New review');
+  await page.getByTestId('review-submit').click();
+  await refreshStarted.wait;
+  const loadsBeforeVote = loads;
+  const fresh = page.waitForResponse(r => r.request().method() === 'GET' && r.url().includes('/reviews'));
+  await page.getByTestId('review-helpful-r2').click();
+  await (await fresh).finished();
+  await expect(page.getByTestId('review-helpful-thanks-r2')).toBeVisible();
+  await expect.poll(() => loads).toBe(loadsBeforeVote + 1);
+  const stale = page.waitForResponse(r => r.request().method() === 'GET' && r.url().includes('/reviews'));
+  pending.release();
+  await (await stale).finished();
+  await expect(page.getByTestId('review-helpful-count-r2')).toHaveText('4 people found this helpful');
+  await expect(page.getByTestId('review-helpful-thanks-r2')).toBeVisible();
+  await expect(page.getByTestId('review-helpful-r2')).toHaveCount(0);
+});
 
 /** Starts moving or removing wish-list item p2; removal goes through its confirmation. */
 async function startWishListChange(page: Page, kind: 'move' | 'remove') {
