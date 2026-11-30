@@ -122,7 +122,7 @@ nav { display: flex; gap: 6px; flex: 1; flex-wrap: wrap; }
 .setup-table { width: 100%; border-collapse: collapse; margin: var(--space) 0; background: var(--surface); }
 .setup-table th, .setup-table td { border: 1px solid var(--border); padding: 10px 12px; text-align: left; }
 .setup-table th { background: #f0f1f4; }
-.setup-table button { margin-right: 4px; padding: 6px 12px; border: none; border-radius: var(--radius-sm); cursor: pointer; background: var(--ink); color: #fff; font-size: 0.8rem; }
+.setup-table button:not(.confirm-panel button) { margin-right: 4px; padding: 6px 12px; border: none; border-radius: var(--radius-sm); cursor: pointer; background: var(--ink); color: #fff; font-size: 0.8rem; }
 
 .order-card { background: var(--surface); border-radius: var(--radius); padding: 12px 16px; margin-bottom: 12px; box-shadow: var(--shadow-sm); }
 .order-card a { text-decoration: none; color: inherit; }
@@ -140,6 +140,8 @@ nav { display: flex; gap: 6px; flex: 1; flex-wrap: wrap; }
 .confirm-panel { margin-top: 12px; max-width: 480px; padding: 12px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-sm); }
 .confirm-panel p { margin: 0 0 12px; font-weight: 600; }
 .confirm-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.setup-table .confirm-panel { margin-top: 0; }
+.wishlist-item .confirm-panel { grid-column: 1 / -1; margin-top: 0; }
 .checkout-summary { background: var(--surface); border-radius: var(--radius); padding: 12px 16px; margin: 12px 0; box-shadow: var(--shadow-sm); }
 
 .order-timeline { margin: 24px 0; }

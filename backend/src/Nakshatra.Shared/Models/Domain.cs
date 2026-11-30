@@ -73,6 +73,8 @@ public class CartItem
     public string ProductId { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public decimal Price { get; set; }
+    /// <summary>ISO 4217 code of <see cref="Price"/>, taken from the product.</summary>
+    public string? Currency { get; set; }
     public int Quantity { get; set; }
 }
 
@@ -90,6 +92,14 @@ public class Cart : IEntity
     public List<string> AppliedWishListMoves { get; set; } = new();
     [BsonIgnore]
     public decimal Subtotal => Items.Sum(i => i.Price * i.Quantity);
+    /// <summary>
+    /// Currency of <see cref="Subtotal"/>; null when the cart is empty or its lines are priced in
+    /// different or unknown currencies, which cannot be checked out together.
+    /// </summary>
+    [BsonIgnore]
+    public string? Currency =>
+        Items.Count > 0 && Items.All(i => !string.IsNullOrWhiteSpace(i.Currency))
+        && Items.Select(i => i.Currency).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1 ? Items[0].Currency : null;
 }
 
 public class WishListItem
@@ -329,6 +339,11 @@ public class Review : IEntity
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     /// <summary>Set by the catalog when the reviewer has a paid order containing the product.</summary>
     public bool VerifiedPurchase { get; set; }
+    /// <summary>
+    /// True while the order service could not be reached to decide <see cref="VerifiedPurchase"/>.
+    /// The catalog keeps retrying the check in the background.
+    /// </summary>
+    public bool VerificationPending { get; set; }
     /// <summary>Shoppers who found the review helpful. Never serialized to clients, so votes stay private.</summary>
     [JsonIgnore]
     public List<string> HelpfulVoterIds { get; set; } = new();

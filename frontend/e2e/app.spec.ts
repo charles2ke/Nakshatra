@@ -114,6 +114,61 @@ test('setup products CRUD form renders', async ({ page }) => {
   await page.screenshot({ path: ss('setup-products') });
 });
 
+test('admins price products in a chosen currency and confirm before deleting', async ({ page }) => {
+  await mockAllApis(page);
+  await injectAdminPersona(page);
+  await page.goto('/setup/products');
+  await expect(page.getByTestId('product-price-p1')).toHaveText('₹2,999.00');
+  await expect(page.getByTestId('product-form-currency')).toHaveValue('USD');
+  await page.getByTestId('product-form-name').fill('Brass Lamp');
+  await page.getByTestId('product-form-price').fill('42');
+  await page.getByTestId('product-form-currency').selectOption('EUR');
+  const created = page.waitForRequest(r => r.method() === 'POST' && new URL(r.url()).pathname === '/api/products');
+  await page.getByTestId('product-form-submit').click();
+  expect((await created).postDataJSON()).toMatchObject({ name: 'Brass Lamp', price: 42, currency: 'EUR' });
+  await expect(page.getByTestId('product-form-currency')).toHaveValue('USD');
+
+  const deletes: string[] = [];
+  page.on('request', r => { if (r.method() === 'DELETE') deletes.push(new URL(r.url()).pathname); });
+  await page.getByTestId('delete-product-p2').click();
+  await expect(page.getByTestId('delete-product-p2-panel')).toContainText('Delete "Gold Necklace" from the catalog?');
+  await expect(page.getByTestId('delete-product-p2-keep')).toBeFocused();
+  await page.screenshot({ path: ss('setup-products-delete-confirm') });
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('delete-product-p2-panel')).toHaveCount(0);
+  await expect(page.getByTestId('delete-product-p2')).toBeFocused();
+  expect(deletes).toEqual([]);
+
+  await page.getByTestId('delete-product-p2').click();
+  await page.getByTestId('delete-product-p2-confirm').click();
+  await expect(page.getByTestId('delete-product-p2-panel')).toHaveCount(0);
+  expect(deletes).toEqual(['/api/products/p2']);
+});
+
+test('product edits are disabled while deletion is pending', async ({ page }) => {
+  await mockAllApis(page);
+  await injectAdminPersona(page);
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/products/p1', async route => {
+    if (route.request().method() !== 'DELETE') return route.fallback();
+    await pending;
+    await route.fulfill({ status: 204 });
+  });
+  await page.goto('/setup/products');
+  await page.getByTestId('edit-product-p1').click();
+  await page.getByTestId('delete-product-p1').click();
+  await page.getByTestId('delete-product-p1-confirm').click();
+  await expect(page.getByTestId('edit-product-p2')).toBeDisabled();
+  await expect(page.getByTestId('product-form-name')).toBeDisabled();
+  await expect(page.getByTestId('product-form-currency')).toBeDisabled();
+  await expect(page.getByTestId('product-form-submit')).toBeDisabled();
+  release();
+  await expect(page.getByTestId('edit-product-p2')).toBeEnabled();
+  await page.getByTestId('edit-product-p2').click();
+  await expect(page.getByTestId('product-form-name')).toHaveValue('Gold Necklace');
+});
+
 test('fulfillment page shows shipments board', async ({ page }) => {
   await mockAllApis(page);
   await injectFulfillmentPersona(page);

@@ -5,6 +5,7 @@ using System.Linq.Expressions;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Bson;
+using MongoDB.Bson.Serialization;
 using MongoDB.Driver;
 using Nakshatra.Shared;
 using Nakshatra.Shared.Caching;
@@ -88,6 +89,144 @@ public class CartAndWishListTests
     }
 
     [Fact]
+    public async Task Cart_lines_keep_their_product_currency_and_a_mixed_cart_has_no_single_currency()
+    {
+        var userId = $"user-{Guid.NewGuid():N}";
+        var saree = new Product { Id = $"p-{Guid.NewGuid():N}", Name = "Saree", Price = 2999m, Currency = "INR", Stock = 3 };
+        var lamp = new Product { Id = $"p-{Guid.NewGuid():N}", Name = "Lamp", Price = 42m, Stock = 3 };
+        var catalog = new FakeCatalog(saree, lamp);
+        using var cartService = CartServiceOver(catalog);
+        using var client = cartService.CreateClient();
+
+        var added = await client.PostAsJsonAsync($"/api/cart/{userId}/items", new { productId = saree.Id, quantity = 1 });
+        var saved = await client.PostAsync($"/api/cart/{userId}/items/{saree.Id}/save-for-later", null);
+        await client.PostAsJsonAsync($"/api/cart/{userId}/items", new { productId = lamp.Id, quantity = 1 });
+        catalog.Down = true;
+        var moved = await client.PostAsync($"/api/cart/{userId}/saved/{saree.Id}/move-to-cart", null);
+
+        var addedCart = (await added.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("cart");
+        Assert.Equal(("INR", "INR"), (addedCart.GetProperty("currency").GetString(), addedCart.GetProperty("items")[0].GetProperty("currency").GetString()));
+        var savedCart = await saved.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(JsonValueKind.Null, savedCart.GetProperty("currency").ValueKind);
+        Assert.Equal("INR", savedCart.GetProperty("savedForLater")[0].GetProperty("currency").GetString());
+        var mixed = await moved.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(JsonValueKind.Null, mixed.GetProperty("currency").ValueKind);
+        Assert.Equal(
+            new (string?, string?)[] { (lamp.Id, "USD"), (saree.Id, "INR") },
+            mixed.GetProperty("items").EnumerateArray().Select(i => (i.GetProperty("productId").GetString(), i.GetProperty("currency").GetString())));
+    }
+
+    [Fact]
+    public async Task Legacy_cart_currencies_are_backfilled_without_repricing()
+    {
+        var repository = new InMemoryDocumentRepository<CartEntity>($"legacy-carts-{Guid.NewGuid():N}");
+        await ExerciseLegacyCurrenciesAsync(repository, async cart =>
+        {
+            var document = cart.ToBsonDocument();
+            document["Items"][0].AsBsonDocument.Remove("Currency");
+            document["SavedForLater"][0].AsBsonDocument.Remove("Currency");
+            await repository.UpsertAsync(BsonSerializer.Deserialize<CartEntity>(document));
+        });
+    }
+
+    [DiscoveryTests.MongoFact]
+    public async Task Mongo_legacy_cart_currencies_are_backfilled_without_repricing()
+    {
+        var client = new MongoClient(Environment.GetEnvironmentVariable("NAKSHATRA_TEST_MONGO"));
+        var name = $"nakshatra_currency_{Guid.NewGuid():N}";
+        var database = client.GetDatabase(name);
+        try
+        {
+            var repository = new MongoDocumentRepository<CartEntity>(database, "carts");
+            await ExerciseLegacyCurrenciesAsync(repository, async cart =>
+            {
+                var document = cart.ToBsonDocument();
+                document["Items"][0].AsBsonDocument.Remove("Currency");
+                document["SavedForLater"][0].AsBsonDocument.Remove("Currency");
+                await database.GetCollection<BsonDocument>("carts").InsertOneAsync(document);
+            });
+        }
+        finally { await client.DropDatabaseAsync(name); }
+    }
+
+    private static async Task ExerciseLegacyCurrenciesAsync(IDocumentRepository<CartEntity> repository, Func<CartEntity, Task> insertLegacy)
+    {
+        var user = $"user-{Guid.NewGuid():N}";
+        var saree = new Product { Id = "legacy-saree", Name = "Saree", Price = 5000m, Currency = "INR" };
+        var lamp = new Product { Id = "legacy-lamp", Name = "Lamp", Price = 100m, Currency = "EUR" };
+        var catalog = new FakeCatalog(saree, lamp) { Down = true };
+        await insertLegacy(new CartEntity
+        {
+            Id = user, UserId = user,
+            Items = { new CartItem { ProductId = saree.Id, Name = saree.Name, Price = 2999m, Quantity = 1, Currency = "INR" },
+                      new CartItem { ProductId = "known", Price = 10m, Quantity = 1, Currency = "USD" } },
+            SavedForLater = { new CartItem { ProductId = lamp.Id, Name = lamp.Name, Price = 42m, Quantity = 2, Currency = "EUR" } }
+        });
+        using var host = TestHosts.Create<CartService>(services =>
+        {
+            services.AddSingleton<ICacheService, PassThroughCache>();
+            services.Route<CatalogClient>(() => new LambdaHttpMessageHandler(catalog.Respond));
+            services.AddSingleton(repository);
+        });
+        using var http = host.CreateClient();
+
+        var unavailable = await http.GetFromJsonAsync<CartEntity>($"/api/cart/{user}", ServiceDefaults.JsonOptions);
+        Assert.Null(unavailable!.Items[0].Currency);
+        Assert.Null(unavailable.SavedForLater[0].Currency);
+        Assert.Null(unavailable.Currency);
+        Assert.Null((await repository.GetAsync(user))!.Items[0].Currency);
+
+        var movedResponse = await http.PostAsync($"/api/cart/{user}/saved/{lamp.Id}/move-to-cart", null);
+        movedResponse.EnsureSuccessStatusCode();
+        var moved = await movedResponse.Content.ReadFromJsonAsync<CartEntity>(ServiceDefaults.JsonOptions);
+        Assert.Null(moved!.Items.Single(i => i.ProductId == lamp.Id).Currency);
+        Assert.Null(moved.Currency);
+        (await http.PostAsync($"/api/cart/{user}/items/{lamp.Id}/save-for-later", null)).EnsureSuccessStatusCode();
+
+        catalog.Down = false;
+        var restored = await http.GetFromJsonAsync<CartEntity>($"/api/cart/{user}", ServiceDefaults.JsonOptions);
+        Assert.Equal(("INR", 2999m), (restored!.Items[0].Currency, restored.Items[0].Price));
+        Assert.Equal(("EUR", 42m), (restored.SavedForLater[0].Currency, restored.SavedForLater[0].Price));
+        Assert.Equal("USD", restored.Items[1].Currency);
+        Assert.Null(restored.Currency);
+        var stored = await repository.GetAsync(user);
+        Assert.Equal("INR", stored!.Items[0].Currency);
+        Assert.Equal("EUR", stored.SavedForLater[0].Currency);
+
+        catalog.Down = true;
+        var persisted = await http.GetFromJsonAsync<CartEntity>($"/api/cart/{user}", ServiceDefaults.JsonOptions);
+        Assert.Equal("INR", persisted!.Items[0].Currency);
+        Assert.Equal("EUR", persisted.SavedForLater[0].Currency);
+    }
+
+    [Fact]
+    public async Task Out_of_stock_wish_list_items_stay_on_the_list_instead_of_moving_to_the_cart()
+    {
+        var userId = $"user-{Guid.NewGuid():N}";
+        var kettle = new Product { Id = $"p-{Guid.NewGuid():N}", Name = "Kettle", Price = 50m, Currency = "EUR", Stock = 1 };
+        var catalog = new FakeCatalog(kettle);
+        using var cartService = CartServiceOver(catalog);
+        using var client = cartService.CreateClient();
+        var wishList = $"/api/wishlist/{userId}";
+        await client.PostAsJsonAsync($"{wishList}/items", new { productId = kettle.Id });
+
+        kettle.Stock = 0;
+        var soldOut = await client.PostAsync($"{wishList}/items/{kettle.Id}/move-to-cart", null);
+        var listAfterSoldOut = await client.GetFromJsonAsync<JsonElement>(wishList);
+        var cartAfterSoldOut = await client.GetFromJsonAsync<JsonElement>($"/api/cart/{userId}");
+        kettle.Stock = 2;
+        var restocked = await client.PostAsync($"{wishList}/items/{kettle.Id}/move-to-cart", null);
+
+        Assert.Equal(HttpStatusCode.Conflict, soldOut.StatusCode);
+        Assert.Equal("'Kettle' is out of stock.", (await soldOut.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+        Assert.Equal(1, listAfterSoldOut.GetProperty("items").GetArrayLength());
+        Assert.Equal(0, cartAfterSoldOut.GetProperty("items").GetArrayLength());
+        Assert.Equal(HttpStatusCode.OK, restocked.StatusCode);
+        var line = Assert.Single((await restocked.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("cart").GetProperty("items").EnumerateArray());
+        Assert.Equal((kettle.Id, "EUR", 1), (line.GetProperty("productId").GetString(), line.GetProperty("currency").GetString(), line.GetProperty("quantity").GetInt32()));
+    }
+
+    [Fact]
     public async Task Buy_now_orders_leave_the_cart_untouched()
     {
         var userId = $"user-{Guid.NewGuid():N}";
@@ -139,7 +278,7 @@ public class CartAndWishListTests
             {
                 services.AddSingleton<ICacheService, PassThroughCache>();
                 services.Route<CatalogClient>(() => new LambdaHttpMessageHandler(
-                    new FakeCatalog(new Product { Id = "legacy-product", Name = "Legacy", Price = 1m }).Respond));
+                    new FakeCatalog(new Product { Id = "legacy-product", Name = "Legacy", Price = 1m, Stock = 5 }).Respond));
                 services.AddSingleton<IDocumentRepository<CartEntity>>(carts);
                 services.AddSingleton<IDocumentRepository<WishList>>(lists);
             });

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { getWishList, removeFromWishList, moveWishListItemToCart, errorMessage } from '../api/client';
 import type { WishList, WishListEntry } from '../api/client';
+import ConfirmPanel from '../components/ConfirmPanel';
 import StockNotice from '../components/StockNotice';
 import { usePersona } from '../context/PersonaContext';
 import { useBadges } from '../context/BadgeContext';
@@ -21,6 +22,7 @@ function Wishlist() {
   // Remembers whose list it is, so switching persona never shows the previous user's list.
   const [loaded, setLoaded] = useState<{ userId: string; list: WishList | null } | null>(null);
   const [busyProductId, setBusyProductId] = useState<string | null>(null);
+  const [confirmingRemove, setConfirmingRemove] = useState<string | null>(null);
   const userId = currentUser?.id;
   const active = useRef(false);
 
@@ -65,7 +67,7 @@ function Wishlist() {
       setLoaded({ userId: currentUser.id, list: updated });
       showToast(t('wishlist.removedToast', { name: item.name }));
     } catch (e) { if (active.current) showToast(errorMessage(e)); }
-    finally { if (active.current) setBusyProductId(null); }
+    finally { if (active.current) { setBusyProductId(null); setConfirmingRemove(null); } }
   }
 
   return (
@@ -115,9 +117,22 @@ function Wishlist() {
                     className="btn-secondary"
                     data-testid={`wishlist-remove-${item.productId}`}
                     disabled={busyProductId !== null}
-                    onClick={() => handleRemove(item)}
+                    aria-expanded={confirmingRemove === item.productId}
+                    aria-controls={`wishlist-remove-${item.productId}-panel`}
+                    onClick={() => setConfirmingRemove(item.productId)}
                   >{t('wishlist.remove')}</button>
                 </div>
+                {confirmingRemove === item.productId && (
+                  <ConfirmPanel
+                    id={`wishlist-remove-${item.productId}`}
+                    message={t('wishlist.removeConfirm', { name: item.name })}
+                    confirmLabel={t('wishlist.removeYes')}
+                    keepLabel={t('wishlist.removeKeep')}
+                    busy={busyProductId !== null}
+                    onConfirm={() => handleRemove(item)}
+                    onKeep={() => setConfirmingRemove(null)}
+                  />
+                )}
               </li>
             );
           })}

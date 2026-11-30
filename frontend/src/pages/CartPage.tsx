@@ -1,7 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getCart, removeFromCart, updateCartItem, saveForLater, moveSavedToCart, removeSaved, errorMessage } from '../api/client';
-import type { Cart } from '../api/client';
+import type { Cart, CartItem } from '../api/client';
 import { usePersona } from '../context/PersonaContext';
 import { useBadges } from '../context/BadgeContext';
 import { useLocale } from '../i18n/LocaleContext';
@@ -67,6 +67,15 @@ function CartContents() {
   if (!currentUser) return <div>{t('cart.noUser')}</div>;
 
   const saved = cart?.savedForLater ?? [];
+  const lineCurrency = (item: CartItem) => item.currency?.trim().toUpperCase() || null;
+  const linePrice = (item: CartItem) => {
+    const currency = lineCurrency(item);
+    return currency ? formatCurrency(item.price, currency) : `${formatNumber(item.price)} (${t('cart.unknownCurrency')})`;
+  };
+  const cartCurrency = cart?.items[0] ? lineCurrency(cart.items[0]) : null;
+  const unknownCurrencies = cart?.items.some(item => !lineCurrency(item)) ?? false;
+  // Orders are priced in one currency, so a mixed cart has no meaningful subtotal and cannot be checked out.
+  const mixedCurrencies = !unknownCurrencies && (cart?.items.some(item => lineCurrency(item) !== cartCurrency) ?? false);
 
   return (
     <div data-testid="cart-page">
@@ -83,7 +92,7 @@ function CartContents() {
                   return (
                     <tr key={item.productId} data-testid={`cart-item-${item.productId}`}>
                       <td>{item.name}</td>
-                      <td>{formatCurrency(item.price, 'INR')}</td>
+                      <td data-testid={`cart-price-${item.productId}`}>{linePrice(item)}</td>
                       <td>
                         <div className="cart-qty">
                           <button
@@ -118,8 +127,20 @@ function CartContents() {
               </tbody>
             </table>
           </div>
-          <div id="cart-subtotal" data-testid="cart-subtotal">{t('cart.subtotal')}: {formatCurrency(cart.subtotal, 'INR')}</div>
-          <button data-testid="checkout-btn" disabled={busy} onClick={() => navigate('/checkout')} className="btn-primary">{t('cart.checkout')}</button>
+          {unknownCurrencies ? (
+            <div className="notice" id="cart-unknown-currencies" data-testid="cart-unknown-currencies">{t('cart.unknownCurrencies')}</div>
+          ) : mixedCurrencies ? (
+            <div className="notice" id="cart-mixed-currencies" data-testid="cart-mixed-currencies">{t('cart.mixedCurrencies')}</div>
+          ) : (
+            <div id="cart-subtotal" data-testid="cart-subtotal">{t('cart.subtotal')}: {formatCurrency(cart.subtotal, cartCurrency!)}</div>
+          )}
+          <button
+            data-testid="checkout-btn"
+            disabled={busy || mixedCurrencies || unknownCurrencies}
+            aria-describedby={unknownCurrencies ? 'cart-unknown-currencies' : mixedCurrencies ? 'cart-mixed-currencies' : undefined}
+            onClick={() => navigate('/checkout')}
+            className="btn-primary"
+          >{t('cart.checkout')}</button>
         </>
       )}
       <div className="toast-region" role="status" aria-live="polite">
@@ -132,7 +153,7 @@ function CartContents() {
             {saved.map(item => (
               <li key={item.productId} className="saved-item" data-testid={`saved-item-${item.productId}`}>
                 <span className="saved-name">{item.name}</span>
-                <span>{formatCurrency(item.price, 'INR')}</span>
+                <span data-testid={`saved-price-${item.productId}`}>{linePrice(item)}</span>
                 <button
                   className="btn-primary"
                   data-testid={`move-to-cart-${item.productId}`}

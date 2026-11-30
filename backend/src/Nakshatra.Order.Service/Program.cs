@@ -27,7 +27,7 @@ app.MapPost("/api/orders/quote", async (
         return invalid;
     }
 
-    var (items, lookupError) = await PriceLinesAsync(request.Items, catalog, ct);
+    var (items, currency, lookupError) = await PriceLinesAsync(request.Items, catalog, ct);
     if (lookupError is not null)
     {
         return lookupError;
@@ -36,7 +36,7 @@ app.MapPost("/api/orders/quote", async (
     var subtotal = items.Sum(i => i.Price * i.Quantity);
     var coupon = string.IsNullOrWhiteSpace(request.CouponCode)
         ? null
-        : await Coupons.EvaluateAsync(coupons, Coupons.Normalize(request.CouponCode), subtotal, "USD", ct);
+        : await Coupons.EvaluateAsync(coupons, Coupons.Normalize(request.CouponCode), subtotal, currency, ct);
     var discount = coupon?.Discount ?? 0m;
     var speed = request.DeliverySpeed ?? DeliverySpeed.Standard;
     var now = DateTime.UtcNow;
@@ -53,7 +53,7 @@ app.MapPost("/api/orders/quote", async (
         price.GiftWrapFee,
         price.Tax,
         price.Total,
-        currency = "USD",
+        currency,
         deliverySpeed = speed,
         price.EstimatedDelivery,
         deliveryOptions = pricing.Options(subtotal - discount, now),
@@ -76,7 +76,7 @@ app.MapPost("/api/orders", async (
         return invalid;
     }
 
-    var (items, lookupError) = await PriceLinesAsync(request.Items, catalog, ct);
+    var (items, currency, lookupError) = await PriceLinesAsync(request.Items, catalog, ct);
     if (lookupError is not null)
     {
         return lookupError;
@@ -86,6 +86,7 @@ app.MapPost("/api/orders", async (
     {
         UserId = request.UserId!,
         Items = items,
+        Currency = currency,
         ShippingAddress = request.ShippingAddress ?? string.Empty,
         DeliverySpeed = request.DeliverySpeed ?? DeliverySpeed.Standard,
         GiftWrap = request.GiftWrap,
@@ -371,8 +372,9 @@ static IResult? ValidateCheckout(CreateOrderRequest request, bool requireUser)
         : null;
 }
 
-// Prices each line from the catalog; the client's prices are never trusted.
-static async Task<(List<CartItem> Items, IResult? Error)> PriceLinesAsync(List<CreateOrderLine> lines, CatalogClient catalog, CancellationToken ct)
+// Prices each line from the catalog; the client's prices are never trusted. Fees and coupon values
+// are plain amounts in the order's currency, so every line must be priced in that one currency.
+static async Task<(List<CartItem> Items, string Currency, IResult? Error)> PriceLinesAsync(List<CreateOrderLine> lines, CatalogClient catalog, CancellationToken ct)
 {
     var items = new List<CartItem>();
     foreach (var line in lines)
@@ -380,12 +382,12 @@ static async Task<(List<CartItem> Items, IResult? Error)> PriceLinesAsync(List<C
         var lookup = await catalog.LookupProductAsync(line.ProductId, ct);
         if (lookup.Status == ProductLookupStatus.Unavailable)
         {
-            return (items, Results.Json(new { error = "The catalog could not be reached right now. Please try again." }, statusCode: StatusCodes.Status503ServiceUnavailable));
+            return (items, string.Empty, Results.Json(new { error = "The catalog could not be reached right now. Please try again." }, statusCode: StatusCodes.Status503ServiceUnavailable));
         }
 
         if (lookup.Product is not { } product)
         {
-            return (items, Results.BadRequest(new { error = $"Product '{line.ProductId}' was not found." }));
+            return (items, string.Empty, Results.BadRequest(new { error = $"Product '{line.ProductId}' was not found." }));
         }
 
         items.Add(new CartItem
@@ -393,11 +395,15 @@ static async Task<(List<CartItem> Items, IResult? Error)> PriceLinesAsync(List<C
             ProductId = product.Id,
             Name = product.Name,
             Price = product.Price,
+            Currency = product.Currency,
             Quantity = line.Quantity
         });
     }
 
-    return (items, null);
+    var currencies = items.Select(i => i.Currency).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    return currencies.Count > 1
+        ? (items, string.Empty, Results.BadRequest(new { error = $"Items priced in different currencies ({string.Join(", ", currencies)}) cannot be ordered together." }))
+        : (items, currencies.FirstOrDefault() ?? "USD", null);
 }
 
 public record CreateOrderLine(string ProductId, int Quantity);

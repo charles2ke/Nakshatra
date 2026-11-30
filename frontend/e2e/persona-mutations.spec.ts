@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { ADDRESSES, CART, injectCustomerPersona, mockAllApis } from './helpers';
+import { ADDRESSES, CART, REVIEWS, injectCustomerPersona, mockAllApis } from './helpers';
 
 function gate() {
   let release!: () => void;
@@ -11,6 +11,111 @@ function gate() {
 async function switchTo(page: Page, id: string) {
   await page.getByTestId('persona-switcher-btn').click();
   await page.getByTestId(`persona-option-${id}`).click();
+}
+
+test('a previous shopper submission cannot reload their review view', async ({ page }) => {
+  await mockAllApis(page);
+  await injectCustomerPersona(page);
+  const pending = gate();
+  const submitted = gate();
+  let oldLoads = 0;
+  await page.route(/\/api\/products\/p1\/reviews(\?.*)?$/, async route => {
+    if (route.request().method() === 'POST') {
+      submitted.release();
+      await pending.wait;
+      return route.fulfill({ json: REVIEWS[0] });
+    }
+    const viewer = new URL(route.request().url()).searchParams.get('userId');
+    if (viewer === 'u1') oldLoads++;
+    return route.fulfill({ json: REVIEWS.map(r => ({ ...r, votedHelpful: viewer === 'u2' && r.id === 'r2' })) });
+  });
+  await page.goto('/product/p1');
+  await expect(page.getByTestId('review-helpful-r2')).toBeVisible();
+  await page.getByTestId('review-title').fill('Review from A');
+  await page.getByTestId('review-submit').click();
+  await submitted.wait;
+  await switchTo(page, 'u2');
+  await expect(page.getByTestId('review-helpful-thanks-r2')).toBeVisible();
+  const oldLoadsBeforeCompletion = oldLoads;
+  const response = page.waitForResponse(r => r.request().method() === 'POST' && r.url().includes('/reviews'));
+  pending.release();
+  await (await response).finished();
+  await expect(page.getByTestId('review-submit')).toBeEnabled();
+  expect(oldLoads).toBe(oldLoadsBeforeCompletion);
+  await expect(page.getByTestId('review-helpful-thanks-r2')).toBeVisible();
+});
+
+test('a delayed review refresh cannot undo a helpful vote', async ({ page }) => {
+  await mockAllApis(page);
+  await injectCustomerPersona(page);
+  const pending = gate();
+  const refreshStarted = gate();
+  let loads = 0;
+  let submitted = false;
+  let voted = false;
+  await page.route(/\/api\/products\/p1\/reviews(\?.*)?$/, async route => {
+    if (route.request().method() === 'POST') {
+      submitted = true;
+      return route.fulfill({ json: REVIEWS[0] });
+    }
+    const snapshot = REVIEWS.map(r => ({ ...r, votedHelpful: voted && r.id === 'r2', helpfulCount: r.helpfulCount + (voted && r.id === 'r2' ? 1 : 0) }));
+    loads++;
+    if (submitted && !voted) {
+      refreshStarted.release();
+      await pending.wait;
+    }
+    return route.fulfill({ json: snapshot });
+  });
+  await page.route('**/api/products/p1/reviews/r2/helpful', route => {
+    voted = true;
+    return route.fulfill({ json: { ...REVIEWS[1], helpfulCount: REVIEWS[1].helpfulCount + 1, votedHelpful: true } });
+  });
+  await page.goto('/product/p1');
+  await expect(page.getByTestId('review-helpful-r2')).toBeVisible();
+  await page.getByTestId('review-title').fill('New review');
+  await page.getByTestId('review-submit').click();
+  await refreshStarted.wait;
+  const loadsBeforeVote = loads;
+  const fresh = page.waitForResponse(r => r.request().method() === 'GET' && r.url().includes('/reviews'));
+  await page.getByTestId('review-helpful-r2').click();
+  await (await fresh).finished();
+  await expect(page.getByTestId('review-helpful-thanks-r2')).toBeVisible();
+  await expect.poll(() => loads).toBe(loadsBeforeVote + 1);
+  const stale = page.waitForResponse(r => r.request().method() === 'GET' && r.url().includes('/reviews'));
+  pending.release();
+  await (await stale).finished();
+  await expect(page.getByTestId('review-helpful-count-r2')).toHaveText('4 people found this helpful');
+  await expect(page.getByTestId('review-helpful-thanks-r2')).toBeVisible();
+  await expect(page.getByTestId('review-helpful-r2')).toHaveCount(0);
+});
+
+test('a failed post-vote refresh preserves the committed vote', async ({ page }) => {
+  await mockAllApis(page);
+  await injectCustomerPersona(page);
+  let voted = false;
+  await page.route(/\/api\/products\/p1\/reviews(\?.*)?$/, route =>
+    voted ? route.fulfill({ status: 503 }) : route.fulfill({ json: REVIEWS }));
+  await page.route('**/api/products/p1/reviews/r2/helpful', route => {
+    voted = true;
+    return route.fulfill({ json: { ...REVIEWS[1], helpfulCount: 4, votedHelpful: true } });
+  });
+  await page.goto('/product/p1');
+  await expect(page.getByTestId('review-helpful-r2')).toBeVisible();
+  const refresh = page.waitForResponse(r => r.request().method() === 'GET' && r.url().includes('/reviews') && r.status() === 503);
+  await page.getByTestId('review-helpful-r2').click();
+  await (await refresh).finished();
+  await expect(page.getByTestId('review-helpful-thanks-r2')).toBeVisible();
+  await expect(page.getByTestId('review-helpful-count-r2')).toHaveText('4 people found this helpful');
+});
+
+/** Starts moving or removing wish-list item p2; removal goes through its confirmation. */
+async function startWishListChange(page: Page, kind: 'move' | 'remove') {
+  if (kind === 'move') {
+    await page.getByTestId('wishlist-move-to-cart-p2').click();
+    return;
+  }
+  await page.getByTestId('wishlist-remove-p2').click();
+  await page.getByTestId('wishlist-remove-p2-confirm').click();
 }
 
 test('address form and pending mutation are isolated by user', async ({ page }) => {
@@ -45,8 +150,8 @@ test('cart mutations block all conflicting controls until the whole cart respons
   await mockAllApis(page);
   await injectCustomerPersona(page);
   const pending = gate();
-  const cart = { ...CART, items: [...CART.items, { productId: 'p2', name: 'Gold Necklace', price: 15000, quantity: 1 }],
-    subtotal: 17999, savedForLater: [{ productId: 'p3', name: 'Diya', price: 999, quantity: 1 }] };
+  const cart = { ...CART, items: [...CART.items, { productId: 'p2', name: 'Gold Necklace', price: 15000, quantity: 1, currency: 'INR' }],
+    subtotal: 17999, savedForLater: [{ productId: 'p3', name: 'Diya', price: 999, quantity: 1, currency: 'INR' }] };
   await page.route('**/api/cart/u1', route => route.fulfill({ json: cart }));
   await page.route('**/api/cart/u1/items/p1', async route => {
     await pending.wait;
@@ -89,11 +194,11 @@ for (const kind of ['move', 'remove'] as const) {
         if (isOld) oldDone.release();
       });
       await page.goto('/wishlist');
-      await page.getByTestId(`wishlist-${kind === 'move' ? 'move-to-cart' : 'remove'}-p2`).click();
+      await startWishListChange(page, kind);
       await switchTo(page, 'u3');
       await expect(page.getByTestId('wishlist-item-p2')).toBeVisible();
       await expect(page.getByTestId('nav-cart-badge')).toHaveText('1');
-      await page.getByTestId(`wishlist-${kind === 'move' ? 'move-to-cart' : 'remove'}-p2`).click();
+      await startWishListChange(page, kind);
       await expect(page.getByTestId('wishlist-remove-p2')).toBeDisabled();
       const oldResponse = page.waitForResponse(response => response.url().includes('/api/wishlist/u1/items/p2'));
       old.release();

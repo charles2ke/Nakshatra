@@ -46,6 +46,30 @@ public class StockAlert : IEntity
 
 public record HelpfulVoteRequest(string? UserId);
 
+/// <summary>
+/// A review as one shopper sees it. <see cref="VotedHelpful"/> tells that shopper whether they have voted
+/// the review helpful, without revealing who else did.
+/// </summary>
+public sealed record ReviewView(
+    string Id,
+    string ProductId,
+    string UserId,
+    string Title,
+    string Body,
+    int Rating,
+    IReadOnlyList<string> MediaIds,
+    DateTime CreatedAt,
+    bool VerifiedPurchase,
+    bool VerificationPending,
+    int HelpfulCount,
+    bool VotedHelpful)
+{
+    public static ReviewView For(Review review, string? viewerId) => new(
+        review.Id, review.ProductId, review.UserId, review.Title, review.Body, review.Rating, review.MediaIds,
+        review.CreatedAt, review.VerifiedPurchase, review.VerificationPending, review.HelpfulCount,
+        !string.IsNullOrEmpty(viewerId) && review.HelpfulVoterIds.Contains(viewerId));
+}
+
 public record AskQuestionRequest(string? UserId, string? UserName, string? Text);
 
 public record AnswerQuestionRequest(string? UserId, string? UserName, string? Text, string? Persona);
@@ -58,8 +82,11 @@ public static class CatalogRules
 
     public static readonly TimeSpan ProductTtl = TimeSpan.FromMinutes(10);
 
-    /// <summary>Reviews by shoppers with a paid order containing the product are marked as verified purchases.</summary>
-    public static async Task<bool> IsVerifiedPurchaseAsync(OrderClient orders, string userId, string productId, CancellationToken ct)
+    /// <summary>
+    /// Reviews by shoppers with a paid order containing the product are marked as verified purchases.
+    /// Returns <c>null</c> when the order service cannot be reached, so the check can be retried.
+    /// </summary>
+    public static async Task<bool?> IsVerifiedPurchaseAsync(OrderClient orders, string userId, string productId, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(userId))
         {
@@ -70,7 +97,7 @@ public static class CatalogRules
         return userOrders?.Any(order =>
             (order.Status is OrderStatus.Paid or OrderStatus.Packed or OrderStatus.Shipped or OrderStatus.Delivered
                 or OrderStatus.ReturnRequested or OrderStatus.Returned)
-            && order.Items.Any(item => item.ProductId == productId)) == true;
+            && order.Items.Any(item => item.ProductId == productId));
     }
 
 }

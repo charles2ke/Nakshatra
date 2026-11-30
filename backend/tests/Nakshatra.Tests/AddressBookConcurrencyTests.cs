@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Driver;
 using Nakshatra.Shared.Models;
@@ -129,7 +130,8 @@ public class AddressBookConcurrencyTests
 
     public sealed class MongoFactAttribute : FactAttribute
     {
-        public MongoFactAttribute()
+        public MongoFactAttribute([CallerFilePath] string? sourceFilePath = null, [CallerLineNumber] int sourceLineNumber = -1)
+            : base(sourceFilePath, sourceLineNumber)
         {
             if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("NAKSHATRA_TEST_MONGO")))
                 Skip = "Set NAKSHATRA_TEST_MONGO to run MongoDB integration tests.";

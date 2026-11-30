@@ -134,6 +134,7 @@ public static class OrderSnapshot
             ProductId = item.ProductId,
             Name = item.Name,
             Price = item.Price,
+            Currency = item.Currency,
             Quantity = item.Quantity
         }).ToList(),
         Subtotal = order.Subtotal,

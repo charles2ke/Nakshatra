@@ -1,11 +1,10 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { getCoupons, createCoupon, updateCoupon, deleteCoupon, errorMessage } from '../../api/client';
 import type { Coupon, CouponInput, CouponKind } from '../../api/client';
+import ConfirmPanel from '../../components/ConfirmPanel';
 import { useLocale } from '../../i18n/LocaleContext';
 
-// Coupons are priced in the order service's currency.
-const CURRENCY = 'USD';
 interface CouponForm { code: string; description: string; kind: CouponKind; value: string; minSubtotal: string; expiresOn: string; active: boolean; }
 const EMPTY: CouponForm = { code: '', description: '', kind: 'Percent', value: '', minSubtotal: '', expiresOn: '', active: true };
 
@@ -14,12 +13,13 @@ function toInput(c: Coupon): CouponInput {
 }
 
 export default function SetupCouponsPage() {
-  const { t, formatCurrency, formatDay, formatNumber } = useLocale();
+  const { t, formatDay, formatNumber } = useLocale();
   const [coupons, setCoupons] = useState<Coupon[]>([]);
   const [form, setForm] = useState<CouponForm>(EMPTY);
   const [editCode, setEditCode] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState<string | null>(null);
 
   useEffect(() => {
     let current = true;
@@ -74,11 +74,17 @@ export default function SetupCouponsPage() {
     setError('');
   }
 
+  async function handleDelete(code: string) {
+    if (await run(() => deleteCoupon(code)) && editCode === code) cancelEdit();
+    setConfirmingDelete(null);
+  }
+
   const set = <K extends keyof CouponForm>(key: K, value: CouponForm[K]) => setForm(f => ({ ...f, [key]: value }));
 
   return (
     <div data-testid="setup-coupons-page">
       <h1>{t('setup.coupons.title')}</h1>
+      <p className="qa-meta" data-testid="coupon-currency-note">{t('setup.coupons.currencyNote')}</p>
       {error && <div className="error" role="alert" data-testid="coupon-form-error">{error}</div>}
       <form onSubmit={handleSubmit} data-testid="coupon-form" className="setup-form">
         <input
@@ -150,27 +156,46 @@ export default function SetupCouponsPage() {
           </tr></thead>
           <tbody>
             {coupons.map(c => (
-              <tr key={c.id} data-testid={`coupon-row-${c.id}`}>
-                <td><code>{c.id}</code></td>
-                <td>{c.description}</td>
-                <td>{c.kind === 'Percent' ? `${formatNumber(c.value)}%` : formatCurrency(c.value, CURRENCY)}</td>
-                <td>{c.minSubtotal > 0 ? formatCurrency(c.minSubtotal, CURRENCY) : '—'}</td>
-                <td>{c.expiresAt ? formatDay(c.expiresAt) : t('setup.coupons.never')}</td>
-                <td data-testid={`coupon-status-${c.id}`}>{c.active ? t('setup.coupons.active') : t('setup.coupons.inactive')}</td>
-                <td>
-                  <button
-                    data-testid={`coupon-toggle-${c.id}`}
-                    disabled={busy}
-                    onClick={() => run(() => updateCoupon(c.id, { ...toInput(c), active: !c.active }))}
-                  >{c.active ? t('setup.coupons.deactivate') : t('setup.coupons.activate')}</button>
-                  <button data-testid={`coupon-edit-${c.id}`} disabled={busy} onClick={() => startEdit(c)}>{t('setup.coupons.edit')}</button>
-                  <button
-                    data-testid={`coupon-delete-${c.id}`}
-                    disabled={busy}
-                    onClick={async () => { if (await run(() => deleteCoupon(c.id)) && editCode === c.id) cancelEdit(); }}
-                  >{t('setup.coupons.delete')}</button>
-                </td>
-              </tr>
+              <Fragment key={c.id}>
+                <tr data-testid={`coupon-row-${c.id}`}>
+                  <td><code>{c.id}</code></td>
+                  <td>{c.description}</td>
+                  <td data-testid={`coupon-discount-${c.id}`}>{c.kind === 'Percent' ? `${formatNumber(c.value)}%` : formatNumber(c.value)}</td>
+                  <td data-testid={`coupon-min-subtotal-${c.id}`}>{c.minSubtotal > 0 ? formatNumber(c.minSubtotal) : '—'}</td>
+                  <td>{c.expiresAt ? formatDay(c.expiresAt) : t('setup.coupons.never')}</td>
+                  <td data-testid={`coupon-status-${c.id}`}>{c.active ? t('setup.coupons.active') : t('setup.coupons.inactive')}</td>
+                  <td>
+                    <button
+                      data-testid={`coupon-toggle-${c.id}`}
+                      disabled={busy}
+                      onClick={() => run(() => updateCoupon(c.id, { ...toInput(c), active: !c.active }))}
+                    >{c.active ? t('setup.coupons.deactivate') : t('setup.coupons.activate')}</button>
+                    <button data-testid={`coupon-edit-${c.id}`} disabled={busy} onClick={() => startEdit(c)}>{t('setup.coupons.edit')}</button>
+                    <button
+                      data-testid={`coupon-delete-${c.id}`}
+                      disabled={busy}
+                      aria-expanded={confirmingDelete === c.id}
+                      aria-controls={`coupon-delete-${c.id}-panel`}
+                      onClick={() => setConfirmingDelete(c.id)}
+                    >{t('setup.coupons.delete')}</button>
+                  </td>
+                </tr>
+                {confirmingDelete === c.id && (
+                  <tr>
+                    <td colSpan={7}>
+                      <ConfirmPanel
+                        id={`coupon-delete-${c.id}`}
+                        message={t('setup.coupons.deleteConfirm', { code: c.id })}
+                        confirmLabel={t('setup.coupons.deleteYes')}
+                        keepLabel={t('setup.coupons.deleteKeep')}
+                        busy={busy}
+                        onConfirm={() => handleDelete(c.id)}
+                        onKeep={() => setConfirmingDelete(null)}
+                      />
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
             ))}
           </tbody>
         </table>

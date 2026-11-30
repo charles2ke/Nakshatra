@@ -116,6 +116,31 @@ public partial class OrderLifecycleTests
     }
 
     [Fact]
+    public async Task Orders_are_priced_in_the_currency_of_their_items_which_cannot_be_mixed()
+    {
+        using var catalog = TestHosts.Create<CatalogService>();
+        using var orders = OrderServiceUsing(catalog);
+        using var catalogClient = catalog.CreateClient();
+        using var orderClient = orders.CreateClient();
+        var rupees = await CreateProductAsync(catalogClient, stock: 5, currency: "INR");
+        var dollars = await CreateProductAsync(catalogClient, stock: 5);
+
+        var quote = await orderClient.PostAsJsonAsync("/api/orders/quote", new { items = new[] { new { productId = rupees.Id, quantity = 1 } } });
+        var order = await PlaceOrderAsync(orderClient, rupees, quantity: 1);
+        var mixed = await orderClient.PostAsJsonAsync("/api/orders", new
+        {
+            userId = $"user-{Guid.NewGuid():N}",
+            items = new[] { new { productId = rupees.Id, quantity = 1 }, new { productId = dollars.Id, quantity = 1 } }
+        });
+
+        Assert.Equal("INR", (await quote.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("currency").GetString());
+        Assert.Equal(("INR", "INR"), (order.Currency, Assert.Single(order.Items).Currency));
+        Assert.Equal(HttpStatusCode.BadRequest, mixed.StatusCode);
+        Assert.Contains("different currencies", (await mixed.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString(), StringComparison.Ordinal);
+        Assert.Equal((4, 5), ((await GetProductAsync(catalogClient, rupees.Id)).Stock, (await GetProductAsync(catalogClient, dollars.Id)).Stock));
+    }
+
+    [Fact]
     public async Task Coupons_can_be_created_deactivated_and_deleted()
     {
         using var orders = OrderServiceOverStubCatalog(price: 20m);

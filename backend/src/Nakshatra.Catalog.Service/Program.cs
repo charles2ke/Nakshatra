@@ -11,6 +11,8 @@ builder.Services.AddHttpClient<OrderClient>();
 builder.Services.AddSingleton<BackInStockNotifier>();
 builder.Services.AddHostedService<BackInStockRetryService>();
 builder.Services.AddSingleton<HelpfulVotes>();
+builder.Services.AddSingleton<ReviewVerifier>();
+builder.Services.AddHostedService<ReviewVerificationRetryService>();
 builder.Services.AddSingleton<QuestionAnswers>();
 builder.Services.AddSingleton<ProductRatings>();
 builder.Services.AddSingleton<CatalogProductWrites>();
@@ -76,9 +78,13 @@ app.MapPost("/api/products/{id}/release", async (
 });
 
 // Product reviews. Review photos and videos are uploaded to the media service, which transcodes
-// them asynchronously; only the resulting media ids are stored here.
-app.MapGet("/api/products/{productId}/reviews", async (string productId, IDocumentRepository<Review> repo, CancellationToken ct) =>
-    Results.Ok((await repo.FindAsync(r => r.ProductId == productId, ct)).OrderByDescending(r => r.CreatedAt).ToList()));
+// them asynchronously; only the resulting media ids are stored here. Pass ?userId= to learn which
+// reviews that shopper has voted helpful.
+app.MapGet("/api/products/{productId}/reviews", async (string productId, string? userId, IDocumentRepository<Review> repo, CancellationToken ct) =>
+    Results.Ok((await repo.FindAsync(r => r.ProductId == productId, ct))
+        .OrderByDescending(r => r.CreatedAt)
+        .Select(r => ReviewView.For(r, userId?.Trim()))
+        .ToList()));
 
 app.MapPost("/api/products/{productId}/reviews", async (
     string productId,
@@ -103,14 +109,17 @@ app.MapPost("/api/products/{productId}/reviews", async (
     review.Id = Guid.NewGuid().ToString("N");
     review.ProductId = productId;
     review.CreatedAt = DateTime.UtcNow;
-    // Verification and helpful votes are decided by the server, never taken from the request.
-    review.VerifiedPurchase = await CatalogRules.IsVerifiedPurchaseAsync(orders, review.UserId, productId, ct);
+    // Verification and helpful votes are decided by the server, never taken from the request. If the order
+    // service cannot be reached, the review is stored as pending and ReviewVerifier finishes the check later.
+    var verified = await CatalogRules.IsVerifiedPurchaseAsync(orders, review.UserId, productId, ct);
+    review.VerifiedPurchase = verified == true;
+    review.VerificationPending = verified is null;
     review.HelpfulVoterIds = new List<string>();
     review.HelpfulCount = 0;
     await repo.UpsertAsync(review, ct);
     await cache.RemoveAsync($"reviews:{productId}");
     await ratings.RefreshAsync(productId, ct);
-    return Results.Created($"/api/products/{productId}/reviews/{review.Id}", review);
+    return Results.Created($"/api/products/{productId}/reviews/{review.Id}", ReviewView.For(review, review.UserId));
 });
 
 // "Was this review helpful?" Each shopper counts once, and authors cannot vote on their own review.
@@ -138,7 +147,7 @@ app.MapPost("/api/products/{productId}/reviews/{reviewId}/helpful", async (
         return Results.BadRequest(new { error = "You cannot vote on your own review." });
     }
 
-    return Results.Ok(review);
+    return Results.Ok(ReviewView.For(review, userId));
 });
 
 // Customer questions and answers.
