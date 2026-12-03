@@ -141,20 +141,26 @@ Ports shown are the local development ports (`launchSettings.json`, and the gate
 | Service | Responsibility | Key endpoints | Publishes | Consumes |
 |---------|----------------|---------------|-----------|----------|
 | **Gateway** | Single ingress, CORS, `/api/*` routing to the owning service | `/health`, `/api/**` | — | — |
-| **User** | Users and personas | `/api/users`, `/api/personas`, `/api/users/by-persona/{persona}` | — | — |
+| **User** | Users and personas; per-user address books with one default address | `/api/users`, `/api/personas`, `/api/users/by-persona/{persona}`, `/api/users/{userId}/addresses` (`/{addressId}`, `/{addressId}/default`) | — | — |
 | **Vendor** | Vendor master data | `/api/vendors` | — | — |
-| **Catalog** | Product master data, stock reservation, reviews | `/api/products`, `/api/products/{id}/reserve`, `/api/products/categories`, `/api/products/{id}/reviews` | — | — |
-| **Search** | Keyword search, filtering, paging and type-ahead over catalog data | `/api/search`, `/api/search/suggest` | — | — |
-| **Cart** | Per-user cart lines | `/api/cart/{userId}` and item add/update/remove | `cart.item-added` | — |
+| **Catalog** | Product master data (list price for deals, rating aggregates), stock reservation and release, reviews (verified purchase checked against the order service, and re-checked in the background when it could not be reached; helpful votes, with `?userId=` reporting whether that shopper already voted), customer questions and answers, back-in-stock alerts | `/api/products`, `/api/products/{id}/reserve`, `/api/products/{id}/release`, `/api/products/categories`, `/api/products/{id}/reviews`, `.../reviews/{reviewId}/helpful`, `/api/products/{id}/questions`, `.../questions/{questionId}/answers`, `/api/products/{id}/stock-alerts` | `products.back-in-stock` | — |
+| **Search** | Keyword search, filtering (including minimum rating, in stock and deals), sorting (relevance, price, rating, newest), paging and type-ahead over catalog data | `/api/search`, `/api/search/suggest` | — | — |
+| **Cart** | Per-user cart lines (each priced in its product's currency; the cart has a currency only while every line shares one), saved-for-later lines and wish lists (moving a sold-out product to the cart is refused with `409`); ordered lines are removed once the order is placed, except for Buy Now orders, which never came from the cart | `/api/cart/{userId}` and item add/update/remove, `.../items/{productId}/save-for-later`, `.../saved/{productId}/move-to-cart`, `/api/wishlist/{userId}` | `cart.item-added` | `orders.created` |
 | **Recommendation** | Co-purchase graph, "also purchased", basket recommendations | `/api/recommendations/also-purchased/{productId}`, `/api/recommendations/basket` | — | `orders.created` |
-| **Order** | Order creation, pricing (subtotal + tax), status transitions, cancellation | `/api/orders`, `/api/orders/{id}/status`, `/api/orders/{id}/cancel` | `orders.created`, `orders.status-changed` | `payments.completed` |
-| **Payment** | Authorization and refunds through Stripe, or a simulated gateway when no provider is configured | `/api/payments`, `/api/payments/{id}/refund` | `payments.completed` | — |
-| **Billing** | Invoices derived from orders and payments | `/api/billing/invoices` | — | `orders.created`, `payments.completed` |
-| **Fulfillment** | Shipments and their stage transitions | `/api/fulfillment/shipments`, `.../advance` | — | `orders.created` |
-| **Inventory** | Stock levels, adjustments, replenishment, demand forecasting, reorder suggestions | `/api/inventory`, `.../adjust`, `.../replenish`, `.../forecast`, `/api/inventory/reorder-suggestions` | `inventory.adjusted`, `inventory.low`, `inventory.replenishment-ordered` | `orders.created` |
-| **SupplyChain** | End-to-end traceability of orders and replenishments | `/api/supplychain/traces`, `/api/supplychain/stages` | `supplychain.event-recorded` | `orders.created`, `orders.status-changed`, `inventory.replenishment-ordered` |
+| **Order** | Order creation with all-or-nothing stock reservation, pricing in the currency every line shares (coupon discount, delivery fee, gift wrap and tax), delivery speeds with estimated delivery dates, coupons, status transitions, cancellation (releases stock until the order ships), returns within 30 days of delivery | `/api/orders`, `/api/orders/quote`, `/api/orders/{id}/status`, `/api/orders/{id}/cancel`, `/api/orders/{id}/return`, `/api/orders/{id}/return/complete`, `/api/coupons` | `orders.created`, `orders.status-changed` | `payments.completed` |
+| **Payment** | Authorization and refunds through Stripe, or a simulated gateway when no provider is configured; payments are checked against the order, and captured payments are refunded when an order is cancelled or returned | `/api/payments`, `/api/payments/{id}/refund` | `payments.completed` | `orders.status-changed` |
+| **Billing** | Invoices derived from orders and payments, with discount, shipping and gift-wrap lines | `/api/billing/invoices` | — | `orders.created`, `payments.completed` |
+| **Fulfillment** | Shipments and their stage transitions; only paid, non-cancelled orders advance | `/api/fulfillment/shipments`, `.../advance` | — | `orders.created`, `orders.status-changed` |
+| **Inventory** | Stock levels, adjustments, replenishment, demand forecasting, reorder suggestions; a sale is reversed when its order is cancelled before shipping or returned | `/api/inventory`, `.../adjust`, `.../replenish`, `.../forecast`, `/api/inventory/reorder-suggestions` | `inventory.adjusted`, `inventory.low`, `inventory.replenishment-ordered` | `orders.created`, `orders.status-changed` |
+| **SupplyChain** | End-to-end traceability of orders (including return stages) and replenishments | `/api/supplychain/traces`, `/api/supplychain/stages` | `supplychain.event-recorded` | `orders.created`, `orders.status-changed`, `inventory.replenishment-ordered` |
 | **Media** | Uploads, sandboxed storage, background transcoding into renditions | `/api/media`, `/api/media/{id}/renditions/{rendition}` | `media.uploaded`, `media.transcoded` | `media.uploaded` |
-| **Notification** | Per-user notification inbox fed by domain events, delivered over email/SMS/webhooks | `/api/notifications`, `.../read`, `.../read-all` | — | `orders.created`, `orders.status-changed`, `payments.completed`, `supplychain.event-recorded`, `inventory.low`, `inventory.replenishment-ordered`, `media.transcoded` |
+| **Notification** | Per-user notification inbox fed by domain events, delivered over email/SMS/webhooks | `/api/notifications`, `.../read`, `.../read-all` | — | `orders.created`, `orders.status-changed`, `payments.completed`, `supplychain.event-recorded`, `inventory.low`, `inventory.replenishment-ordered`, `media.transcoded`, `products.back-in-stock` |
+
+Legacy cart and saved-for-later lines without a currency are backfilled from Catalog on cart reads,
+without changing their stored prices. This assumes the product's currency has not changed since the
+line was saved; legacy lines do not record its original currency. If a lookup fails, the currency remains unknown and the portal
+does not show a subtotal or allow checkout until all active line currencies are known. Historical
+order snapshots are not backfilled.
 
 ## 5. Event-driven design
 
@@ -170,8 +176,12 @@ flowchart LR
     ORDER -->|orders.created| REC[Recommendation]
     ORDER -->|orders.created| SC[SupplyChain]
     ORDER -->|orders.created| NOTIF[Notification]
+    ORDER -->|orders.created| CART[Cart]
     ORDER -->|orders.status-changed| SC
     ORDER -->|orders.status-changed| NOTIF
+    ORDER -->|orders.status-changed| FUL
+    ORDER -->|orders.status-changed| INV
+    ORDER -->|orders.status-changed| PAY[Payment]
 
     PAY[Payment] -->|payments.completed| ORDER
     PAY -->|payments.completed| BILL
@@ -183,6 +193,8 @@ flowchart LR
 
     SC -->|supplychain.event-recorded| NOTIF
 
+    CAT[Catalog] -->|products.back-in-stock| NOTIF
+
     MEDIA[Media] -->|media.uploaded| MEDIA
     MEDIA -->|media.transcoded| NOTIF
 ```
@@ -191,7 +203,9 @@ Consumers derive from `EventConsumerBackgroundService`, which subscribes on star
 processing for the lifetime of the host. Each consumer uses its own consumer group, so adding a
 new subscriber never affects existing ones. `inventory.adjusted` and `cart.item-added` are
 published as integration points for future consumers and analytics; nothing subscribes to them
-today.
+today. `products.back-in-stock` is published once per stock-alert subscriber when a product's stock
+rises from zero (a product update or a stock release, including a completed return); the alert is
+then removed, and Notification turns the event into a "back in stock" notification for that user.
 
 ## 6. Key flows
 
@@ -231,18 +245,23 @@ sequenceDiagram
     participant F as Fulfillment
     participant B as Billing
     participant I as Inventory
+    participant Ca as Cart
     participant N as Notification
 
     P->>O: POST /api/orders
-    O->>C: validate and price each line
-    O->>O: subtotal + tax = total
+    O->>C: validate, price and reserve each line
+    Note over O,C: any failure releases the lines already reserved<br/>(409 out of stock, 400 unknown product, 503 catalog unavailable)
+    O->>O: subtotal − coupon + delivery fee + gift wrap + tax = total
     O->>K: orders.created
     K-->>F: create shipment
     K-->>B: draft invoice
     K-->>I: decrement stock (may emit inventory.low)
+    K-->>Ca: remove the ordered lines from the cart
     K-->>N: "order placed" notification
 
-    P->>Pay: POST /api/payments
+    P->>Pay: POST /api/payments (order total and currency)
+    Pay->>O: GET /api/orders/{id}
+    Note over Pay,O: rejects unknown, cancelled or already-paid orders<br/>and amounts or currencies that differ from the order
     Pay->>Pay: authorize (simulated PSP)
     Pay->>K: payments.completed
     K-->>O: mark order paid, emit orders.status-changed
@@ -250,7 +269,90 @@ sequenceDiagram
     K-->>N: "payment received" notification
 ```
 
-### 6.3 Media upload and transcoding
+Pricing (`OrderPricing` in the order service) applies the coupon to the subtotal first; tax (8%)
+is charged on the discounted subtotal. Standard delivery (5 days) costs 4.99 and is free when the
+discounted subtotal reaches `Shipping:FreeShippingThreshold` (35 by default); Expedited (2 days)
+and One-Day cost 9.99 and 14.99, and gift wrap adds 3.99. `POST /api/orders/quote` returns the
+same breakdown, the delivery options and the estimated delivery date before anything is reserved,
+reporting an unusable coupon as `couponError`; placing the order rejects that coupon with `400`.
+An estimated delivery date is a calendar day sent as midnight UTC (today's UTC date plus the
+speed's days), and the portal formats it, like a coupon's expiry day, in UTC so it reads as the
+same day in every time zone.
+Coupons (`/api/coupons`, managed on the admin *Coupons* setup page) can be a percentage or a fixed
+amount, with an optional minimum subtotal and expiry date.
+Fees, the free-shipping threshold and fixed coupon amounts are plain numbers applied in the order's
+currency, which is the currency all of its lines are priced in. Nothing is converted, so a quote or
+order whose lines use different currencies is rejected with `400`, and the portal disables
+checkout for such a cart.
+
+*Buy Now* takes the customer from the product page to checkout with just that product, and the
+order is placed with `buyNow: true`. The cart consumer ignores such orders, so the customer's cart
+is left as it was.
+
+### 6.3 Cancellation and refunds
+
+An order can be cancelled until it ships (`Created`, `AwaitingPayment`, `Paid` or `Packed`);
+shipped and delivered orders are rejected with `409`. Cancelling is idempotent, and a cancelled
+order cannot move to any other status. Fulfillment refuses to advance a shipment whose order is
+unpaid or cancelled.
+
+```mermaid
+sequenceDiagram
+    participant P as Portal
+    participant O as Order
+    participant C as Catalog
+    participant K as Kafka
+    participant Pay as Payment
+    participant F as Fulfillment
+    participant I as Inventory
+
+    P->>O: POST /api/orders/{id}/cancel
+    O->>K: orders.status-changed (Cancelled)
+    O->>C: POST /api/products/{id}/release for each line
+    K-->>Pay: refund captured payments
+    Pay->>K: payments.completed (Refunded)
+    K-->>F: cancel the pending or packed shipment
+    K-->>I: reverse the recorded sale
+```
+
+A refund issued directly (`POST /api/payments/{id}/refund`) publishes `payments.completed` with
+status `Refunded`, which cancels the order through the same path. Stock is only returned when the
+order had not shipped.
+
+### 6.4 Returns
+
+A delivered order can be returned for 30 days after delivery (`OrderReturns.ReturnWindowDays`).
+The customer requests the return with a reason (required, up to 500 characters); once the goods
+arrive, a fulfillment agent (or admin) completes it from the *Returns to receive* list on the
+fulfillment board. Completing a return uses the same resumable work record as cancellation, so a
+retry after a partial failure never restocks a line twice.
+
+```mermaid
+sequenceDiagram
+    participant P as Portal
+    participant O as Order
+    participant C as Catalog
+    participant K as Kafka
+    participant Pay as Payment
+    participant I as Inventory
+    participant SC as SupplyChain
+    participant N as Notification
+
+    P->>O: POST /api/orders/{id}/return (reason)
+    Note over O: only Delivered orders, within 30 days of delivery
+    O->>K: orders.status-changed (ReturnRequested)
+    K-->>SC: record the ReturnRequested stage
+    K-->>N: "order ReturnRequested" notification
+    P->>O: POST /api/orders/{id}/return/complete
+    O->>K: orders.status-changed (Returned)
+    O->>C: POST /api/products/{id}/release for each line
+    K-->>Pay: refund captured payments
+    K-->>I: reverse the recorded sale
+    K-->>SC: record the Returned stage
+    K-->>N: "order Returned" notification
+```
+
+### 6.5 Media upload and transcoding
 
 ```mermaid
 sequenceDiagram
@@ -288,17 +390,26 @@ erDiagram
     USER ||--o{ CART : owns
     USER ||--o{ ORDER : places
     USER ||--o{ NOTIFICATION : receives
+    USER ||--o{ ADDRESS : "ships to"
+    USER ||--o| WISH_LIST : keeps
+    USER ||--o{ STOCK_ALERT : subscribes
     VENDOR ||--o{ PRODUCT : sells
     PRODUCT ||--o{ CART_ITEM : "added as"
     PRODUCT ||--o| INVENTORY_ITEM : "tracked by"
     PRODUCT ||--o{ REVIEW : has
+    PRODUCT ||--o{ PRODUCT_QUESTION : "asked about"
+    PRODUCT ||--o{ STOCK_ALERT : "watched by"
+    WISH_LIST }o--o{ PRODUCT : lists
     REVIEW ||--o{ MEDIA_ASSET : attaches
     ORDER ||--|{ CART_ITEM : contains
+    COUPON |o--o{ ORDER : discounts
     ORDER ||--o| PAYMENT : "paid by"
     ORDER ||--o| INVOICE : "billed as"
     ORDER ||--o| SHIPMENT : "shipped as"
     ORDER ||--o{ SUPPLY_CHAIN_EVENT : "traced by"
 ```
+
+A cart holds two lists of `CART_ITEM` lines: the items to buy and the items saved for later.
 
 ## 8. Cross-cutting concerns
 
@@ -339,7 +450,9 @@ flowchart TB
   `90-portal-and-ingress.yaml`. Discovery is DNS-based, and every routing/backing-store address
   comes from the ConfigMap so images stay environment-agnostic.
 - **Images**: one parameterized `backend/Dockerfile` (`SERVICE` and `INSTALL_FFMPEG` build args)
-  for every .NET service; `frontend.Dockerfile` builds the portal and serves it from nginx.
+  for every .NET service; `frontend.Dockerfile` builds the portal with Node.js 26 and serves it
+  from nginx 1.30. Compose runs MongoDB 9, Redis 8 and Apache Kafka 4.4 in KRaft mode (no
+  ZooKeeper).
 
 ## 10. External integrations
 
@@ -373,9 +486,16 @@ the published demo run without any external accounts.
 |----------|-----------|-----------|
 | Gateway owns all `/api/*` routing | The portal has one origin and one CORS policy, and services can move without client changes | The gateway is a shared dependency that must be scaled and monitored carefully |
 | Events for write-side integration | Order placement does not block on fulfillment, billing, inventory or notifications | Downstream state is eventually consistent |
+| Synchronous stock reservation when an order is placed | Customers learn about a stock-out before paying, and a failed line rolls back the others | Placing an order needs Catalog to be reachable (`503` otherwise). Stock changes are a compare-and-set on the product document that retries on conflict, so heavy demand for one product costs retries rather than overselling |
 | HTTP for cross-service reads | Simple, and avoids duplicating product data into search, cart and order | The read path depends on Catalog availability, mitigated by Redis caching |
 | Database per service, no shared collections | Preserves service autonomy and independent schema evolution | Cross-domain queries must be composed by the caller |
 | In-memory fallbacks for Mongo/Redis/Kafka | Fast local development and cheap integration tests without infrastructure | Fallback behaviour is single-process only and must never be used in production |
 | Minimal APIs plus a shared `ServiceDefaults` | Little boilerplate and consistent cross-cutting behaviour across 15 processes | The shared library is a coupling point that must stay thin and stable |
 | Filesystem media storage with sandboxed paths | Keeps the stack runnable anywhere | Object storage would be required for multi-replica production media |
 | Third-party integrations behind interfaces, enabled by configuration | Stripe, SMTP, Twilio and webhook receivers can be swapped or disabled per environment, and tests need no credentials | A provider that is misconfigured silently falls back, so configuration must be verified per environment |
+| Rating aggregates stored on the product document | Search can filter and sort by rating, and product cards show stars, without reading every review | Each new review re-reads all of the product's reviews to recompute the aggregate. Only the two aggregate fields are written, with a compare-and-set that retries on conflict, so a concurrent review or stock change is never overwritten |
+| One server-side pricing implementation for quotes and orders | The total shown at checkout is the total charged, and the coupon is re-validated when the order is placed | Delivery and gift-wrap fees are constants and only the free-shipping threshold is configurable. Fees, the threshold and coupon amounts are plain numbers in the order's currency with no conversion, so lines priced in different currencies cannot be ordered together |
+| Verified Purchase re-checked in the background | A review is accepted even while the order service is down | The badge appears only after a later check (every 30 seconds per catalog replica) reaches the order service; until then the review shows as unverified |
+| Personas picked in the portal instead of sign-in | Anyone can explore every role of the demo without creating accounts | There is no server-side authentication or authorization: services trust the user ids in requests, so for example `GET /api/products/{id}/reviews?userId=` tells anyone whether that user voted a review helpful. Production needs an identity provider and per-endpoint authorization |
+| Recently viewed products kept in the browser | No storage or request per product view | The history does not follow a shopper to another browser or device |
+| Demand history counts net sales | Orders cancelled before shipping and returned orders are reversed, so forecasts and reorder suggestions follow what customers kept | A product with many returns looks less in demand than its order volume suggests |
