@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Nakshatra.Shared;
 using Nakshatra.Shared.Http;
@@ -259,6 +260,24 @@ public partial class OrderLifecycleTests
         var item = await repository.GetAsync(productId);
         Assert.Equal(10, item!.OnHand);
         Assert.True(Assert.Single(item.OrderSales).Cancelled);
+    }
+
+    [Fact]
+    public async Task Shipping_policy_reports_the_free_shipping_threshold_that_quotes_apply()
+    {
+        using var stub = OrderServiceOverStubCatalog(price: 20m);
+        using var orders = stub.WithWebHostBuilder(builder => builder.ConfigureAppConfiguration((_, config) =>
+            config.AddInMemoryCollection(new Dictionary<string, string?> { ["Shipping:FreeShippingThreshold"] = "60" })));
+        using var client = orders.CreateClient();
+
+        var policy = await client.GetFromJsonAsync<JsonElement>("/api/orders/shipping-policy");
+        var belowThreshold = await QuoteAsync(client, 2, new { });
+        var atThreshold = await QuoteAsync(client, 3, new { });
+
+        Assert.Equal(60m, policy.GetProperty("freeShippingThreshold").GetDecimal());
+        Assert.Equal(policy.GetProperty("standardShippingFee").GetDecimal(), belowThreshold.GetProperty("shippingFee").GetDecimal());
+        Assert.NotEqual(0m, belowThreshold.GetProperty("shippingFee").GetDecimal());
+        Assert.Equal(0m, atThreshold.GetProperty("shippingFee").GetDecimal());
     }
 
     private static Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<OrderService> OrderServiceOverStubCatalog(decimal price)

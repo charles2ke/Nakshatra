@@ -8,7 +8,8 @@ using Nakshatra.Shared.Storage;
 
 namespace Nakshatra.Catalog.Service;
 
-public sealed record ProductWriteResult(Product? Product, bool Conflict = false, int PreviousStock = int.MaxValue);
+public sealed record ProductWriteResult(
+    Product? Product, bool Conflict = false, int PreviousStock = int.MaxValue, decimal? PreviousPrice = null, string? PreviousCurrency = null);
 
 public sealed class CatalogProductWrites(IDocumentRepository<Product> products, ICacheService cache, IServiceProvider services)
 {
@@ -87,7 +88,7 @@ public sealed class CatalogProductWrites(IDocumentRepository<Product> products, 
                 }
                 await cache.RemoveAsync("product:all", ct);
                 await cache.RemoveAsync($"product:{id}", ct);
-                return new(saved, false, previous.Stock);
+                return new(saved, false, previous.Stock, previous.Price, previous.Currency);
             }
         }
         finally { if (database is null) MemoryLock.Release(); }

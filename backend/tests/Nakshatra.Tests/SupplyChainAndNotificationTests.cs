@@ -217,6 +217,45 @@ public class SupplyChainAndNotificationTests : IClassFixture<NotificationHostFix
     }
 
     [Fact]
+    public async Task A_wish_list_price_drop_notifies_the_shopper_once_even_when_the_alert_is_redelivered()
+    {
+        var client = _notifications.Client;
+        var userId = $"user-{Guid.NewGuid():N}";
+        var eventId = Guid.NewGuid().ToString("N");
+        var envelope = new EventEnvelope(
+            Topics.WishListPriceDropped,
+            userId,
+            JsonSerializer.Serialize(new
+            {
+                eventId,
+                userId,
+                productId = "prod-saree",
+                productName = "Silk saree",
+                price = 2499m,
+                priceWhenAdded = 2999m,
+                currency = "INR"
+            }));
+
+        // Redelivery is harmless, so the alert is resent until the consumer has subscribed, then once more.
+        var items = Array.Empty<JsonElement>();
+        for (var attempt = 0; attempt < 40 && items.Length == 0; attempt++)
+        {
+            (await client.PostAsJsonAsync("/internal/events", envelope, ServiceDefaults.JsonOptions)).EnsureSuccessStatusCode();
+            items = (await client.GetFromJsonAsync<JsonElement>($"/api/notifications?userId={userId}", ServiceDefaults.JsonOptions))
+                .GetProperty("items").EnumerateArray().ToArray();
+            if (items.Length == 0) await Task.Delay(50);
+        }
+        (await client.PostAsJsonAsync("/internal/events", envelope, ServiceDefaults.JsonOptions)).EnsureSuccessStatusCode();
+
+        var feed = await client.GetFromJsonAsync<JsonElement>($"/api/notifications?userId={userId}", ServiceDefaults.JsonOptions);
+        var notification = Assert.Single(feed.GetProperty("items").EnumerateArray());
+        Assert.Equal(
+            (eventId, "Price drop", "Silk saree from your wish list is now 2499.00 INR, down from 2999.00 INR.", "prod-saree", "Email"),
+            (notification.GetProperty("id").GetString(), notification.GetProperty("title").GetString(), notification.GetProperty("body").GetString(),
+                notification.GetProperty("reference").GetString(), notification.GetProperty("channel").GetString()));
+    }
+
+    [Fact]
     public async Task Marking_an_unknown_notification_read_returns_not_found()
     {
         var client = _notifications.Client;
