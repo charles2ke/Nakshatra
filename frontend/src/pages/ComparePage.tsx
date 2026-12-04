@@ -50,13 +50,13 @@ export default function ComparePage() {
   const missing = items.filter(i => details.missing.includes(i.id));
   const loading = !!ids && details.ids !== ids && products.length === 0;
 
-  async function handleAdd(product: Product) {
+  async function handleAdd(product: Product, trigger: HTMLButtonElement) {
     if (!currentUser) return;
     setAdding(product.id);
     try {
       const res = await addToCart(currentUser.id, product.id, 1);
       syncCart(res.cart);
-      showAddedToCart(res.cart, [product.id]);
+      showAddedToCart(res.cart, [product.id], trigger);
     } catch { showToast(t('home.addToCartFailed')); }
     setAdding(null);
   }
@@ -172,7 +172,7 @@ export default function ComparePage() {
                         data-testid={`compare-add-${p.id}`}
                         aria-describedby={`compare-name-${p.id}`}
                         disabled={p.stock <= 0 || adding !== null}
-                        onClick={() => handleAdd(p)}
+                        onClick={e => handleAdd(p, e.currentTarget)}
                       >{t('product.addToCart')}</button>
                     </td>
                   ))}

@@ -353,6 +353,81 @@ test('home suggests products inspired by the shopper\'s browsing history', async
   await page.screenshot({ path: ss('home-for-you'), fullPage: true });
 });
 
+test('quick view refreshes for-you picks without leaving home and clearing history removes them', async ({ page, context }) => {
+  await mockAllApis(page);
+  await injectCustomerPersona(page);
+  await page.goto('/');
+  const strip = page.getByTestId('for-you-strip');
+  await expect(page.getByTestId('product-grid')).toBeVisible();
+  await expect(strip).toHaveCount(0);
+
+  await page.getByTestId('quick-view-p1').click();
+  await page.getByTestId('quick-view-close').click();
+  await expect(strip.getByTestId('product-card-p2')).toBeVisible();
+  await expect(strip.getByTestId('product-card-p1')).toHaveCount(0);
+
+  const refreshed = page.waitForRequest(r => {
+    const url = new URL(r.url());
+    return url.pathname === '/api/recommendations/for-you' && url.searchParams.getAll('viewed').join(',') === 'p2,p1';
+  });
+  await page.getByTestId('quick-view-p2').click();
+  await refreshed;
+  await page.getByTestId('quick-view-close').click();
+  await expect(strip.getByTestId('product-card-p3')).toBeVisible();
+  await expect(strip.getByTestId('product-card-p2')).toHaveCount(0);
+  await expect(page).toHaveURL('/');
+  await page.screenshot({ path: ss('home-for-you-refreshed'), fullPage: true });
+
+  // Storage events from another tab also update the mounted home page.
+  const otherTab = await context.newPage();
+  await mockAllApis(otherTab);
+  await otherTab.goto('/');
+  await otherTab.evaluate(() => localStorage.removeItem('nakshatra_recent_u1'));
+  await expect(strip).toHaveCount(0);
+  await otherTab.close();
+});
+
+for (const source of ['compare', 'bundle'] as const) {
+  test(`mini-cart restores keyboard focus after a delayed ${source} add loses focus`, async ({ page }) => {
+    await mockAllApis(page);
+    await injectCustomerPersona(page);
+    await mockCatalogProducts(page);
+    await mockAlsoPurchased(page);
+    if (source === 'compare') {
+      await page.addInitScript(product => localStorage.setItem('nakshatra_compare_u1', JSON.stringify([product])), PRODUCTS[0]);
+    }
+    await page.goto(source === 'compare' ? '/compare' : '/product/p1');
+    const trigger = page.getByTestId(source === 'compare' ? 'compare-add-p1' : 'fbt-add');
+
+    for (const close of ['escape', 'close', 'continue']) {
+      let finish!: () => void;
+      const pending = new Promise<void>(resolve => { finish = resolve; });
+      const endpoint = source === 'compare' ? '/api/cart/u1/items' : '/api/cart/u1/items/bulk';
+      await page.route(url => url.pathname === endpoint, async route => {
+        await pending;
+        const cart = pricedCart([{ productId: 'p1', quantity: 1 }]);
+        await route.fulfill({ json: source === 'compare' ? { cart, recommendations: [] } : cart });
+      });
+      await trigger.focus();
+      await page.keyboard.press('Enter');
+      await expect(trigger).toBeDisabled();
+      // Reproduce browsers moving focus to body when the focused button becomes disabled.
+      await trigger.evaluate(button => button.blur());
+      await expect(page.locator('body')).toBeFocused();
+      finish();
+      await expect(page.getByTestId('mini-cart')).toBeVisible();
+      if (close === 'escape') {
+        await page.screenshot({ path: ss(`mini-cart-${source}-focus`), animations: 'disabled' });
+        await page.keyboard.press('Escape');
+      } else {
+        await page.getByTestId(`mini-cart-${close}`).click();
+      }
+      await expect(page.getByTestId('mini-cart')).toBeHidden();
+      await expect(trigger).toBeFocused();
+    }
+  });
+}
+
 test('search facets show counts and active filters can be removed one at a time', async ({ page }) => {
   await mockAllApis(page);
   await injectCustomerPersona(page);

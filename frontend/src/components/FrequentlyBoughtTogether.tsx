@@ -38,13 +38,13 @@ export default function FrequentlyBoughtTogether({ product, recommendations, onE
   const total = selected.reduce((sum, p) => sum + p.price, 0);
   const toggle = (id: string) => setUnchecked(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
 
-  async function handleAdd() {
+  async function handleAdd(trigger: HTMLButtonElement) {
     if (!currentUser || selected.length === 0) return;
     setBusy(true);
     try {
       const cart = await bulkAddToCart(currentUser.id, selected.map(p => ({ productId: p.id, quantity: 1 })));
       syncCart(cart);
-      showAddedToCart(cart, selected.map(p => p.id));
+      showAddedToCart(cart, selected.map(p => p.id), trigger);
     } catch (e) {
       onError(errorMessage(e));
     } finally {
@@ -87,7 +87,7 @@ export default function FrequentlyBoughtTogether({ product, recommendations, onE
             className="btn-add-cart"
             data-testid="fbt-add"
             disabled={!canShop || selected.length === 0 || busy}
-            onClick={handleAdd}
+            onClick={e => handleAdd(e.currentTarget)}
           >
             {selected.length === bundle.length
               ? t('fbt.addAll', { count: formatNumber(selected.length) })

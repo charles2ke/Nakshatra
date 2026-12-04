@@ -9,13 +9,14 @@ interface Props {
   className: string;
   testId: string;
   children: ReactNode;
+  returnFocus?: HTMLElement;
 }
 
 /**
  * A native modal `<dialog>`. The page behind it is inert while it is open, Escape or a click on the backdrop
  * closes it, and focus goes back to the element that had it before it opened, if that is still on the page.
  */
-export default function ModalDialog({ open, onClose, labelledBy, className, testId, children }: Props) {
+export default function ModalDialog({ open, onClose, labelledBy, className, testId, children, returnFocus }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const opener = useRef<HTMLElement | null>(null);
   const pressedBackdrop = useRef(false);
@@ -33,13 +34,13 @@ export default function ModalDialog({ open, onClose, labelledBy, className, test
     if (!el) return;
     if (open && !el.open) {
       const active = document.activeElement;
-      opener.current = active instanceof HTMLElement && active !== document.body ? active : null;
+      opener.current = returnFocus ?? (active instanceof HTMLElement && active !== document.body ? active : null);
       el.showModal();
     } else if (!open && el.open) {
       el.close();
       restoreFocus();
     }
-  }, [open, restoreFocus]);
+  }, [open, restoreFocus, returnFocus]);
 
   // Hand focus back even when the owner unmounts the dialog while it is open.
   useLayoutEffect(() => {

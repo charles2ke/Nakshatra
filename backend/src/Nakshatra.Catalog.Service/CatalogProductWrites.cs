@@ -63,7 +63,8 @@ public sealed class CatalogProductWrites(IDocumentRepository<Product> products, 
                     if (previous.BackInStockVersion == 0) version |= f.Exists(p => p.BackInStockVersion, false);
                     var stockMatches = f.Eq(p => p.Stock, previous.Stock);
                     if (previous.Stock == 0) stockMatches |= f.Exists(p => p.Stock, false);
-                    var filter = f.Eq(p => p.Id, id) & stockMatches & version;
+                    var filter = f.Eq(p => p.Id, id) & stockMatches & version
+                        & f.Eq(p => p.Price, previous.Price) & f.Eq(p => p.Currency, previous.Currency);
                     if (key is not null) filter &= f.Exists($"StockReleaseOperations.{key}", false);
                     var updates = new List<UpdateDefinition<Product>> { Builders<Product>.Update.Set(p => p.Stock, stock) };
                     if (incoming is not null)

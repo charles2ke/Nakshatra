@@ -10,7 +10,7 @@ import FreeShippingProgress from './FreeShippingProgress';
 import ModalDialog from './ModalDialog';
 
 // Remembers the page visit and persona it opened for, so navigating or switching persona closes it.
-interface Shown { cart: Cart; addedIds: string[]; owner: string; locationKey: string; }
+interface Shown { cart: Cart; addedIds: string[]; owner: string; locationKey: string; returnFocus?: HTMLElement; }
 
 /** Provides `useMiniCart()` and renders the slide-out cart that confirms an add to cart. */
 export default function MiniCartProvider({ children }: { children: ReactNode }) {
@@ -23,7 +23,7 @@ export default function MiniCartProvider({ children }: { children: ReactNode }) 
   if (shown && (shown.owner !== owner || shown.locationKey !== locationKey)) setShown(null);
 
   const showAddedToCart = useCallback(
-    (cart: Cart, addedIds: string[]) => setShown({ cart, addedIds, owner, locationKey }),
+    (cart: Cart, addedIds: string[], returnFocus?: HTMLElement) => setShown({ cart, addedIds, owner, locationKey, returnFocus }),
     [owner, locationKey],
   );
   const close = useCallback(() => setShown(null), []);
@@ -32,7 +32,7 @@ export default function MiniCartProvider({ children }: { children: ReactNode }) 
   return (
     <MiniCartContext.Provider value={value}>
       {children}
-      <ModalDialog open={!!shown} onClose={close} labelledBy="mini-cart-title" className="drawer mini-cart" testId="mini-cart">
+      <ModalDialog open={!!shown} onClose={close} returnFocus={shown?.returnFocus} labelledBy="mini-cart-title" className="drawer mini-cart" testId="mini-cart">
         {shown && <MiniCartContents cart={shown.cart} addedIds={shown.addedIds} onClose={close} />}
       </ModalDialog>
     </MiniCartContext.Provider>
