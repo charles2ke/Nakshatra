@@ -76,9 +76,11 @@ npm run build
   a theme with `ThemeToggle`, and the pick is stored in `localStorage` key `nakshatra_theme`
   (`src/theme.ts` holds the same logic for the app).
 - **The header has little spare width.** The language picker and theme toggle share a compact
-  `header-prefs` group. At 1280 px the Spanish Customer nav fits on one line with about 36 px to
-  spare, and the Admin nav already takes two lines. Check `es` and `hi` before adding a header
-  control.
+  `header-prefs` group. At 1280 px the Customer nav fits on one line in every language, with about
+  12 px to spare in French, 27 px in German and 32 px in Spanish; `expectNavOnOneLine` in the
+  Spanish test and the newer locale tests (`app.spec.ts`) fails if it wraps. The Admin nav already
+  takes two lines, and three in German and French. Check `fr`, `de` and `es` before adding a header
+  control or lengthening a nav label.
 - **Dialogs and drawers** use `ModalDialog` (`src/components/ModalDialog.tsx`), a native `<dialog>`
   opened with `showModal()`: the page behind it is inert, `Escape` or a backdrop click closes it,
   and focus returns to the element that opened it.
@@ -128,15 +130,31 @@ The app uses a lightweight, zero-dependency i18n layer built on plain React cont
 | File | Purpose |
 |------|---------|
 | `src/i18n/LocaleContext.tsx` | `LocaleProvider`, `useLocale()` hook — provides `t()`, `formatCurrency()`, `formatDate()`, `formatDay()`, `formatNumber()` |
-| `src/i18n/locales/en.json` | English catalog (default) |
+| `src/i18n/locales/en.json` | English catalog (default, and the source for every other catalog) |
+| `src/i18n/locales/bn.json` | Bengali catalog |
+| `src/i18n/locales/de.json` | German catalog |
 | `src/i18n/locales/es.json` | Spanish catalog |
+| `src/i18n/locales/fr.json` | French catalog |
+| `src/i18n/locales/ga.json` | Irish catalog |
 | `src/i18n/locales/hi.json` | Hindi catalog |
+| `src/i18n/locales/it.json` | Italian catalog |
+| `src/i18n/locales/zh.json` | Simplified Chinese catalog |
 | `src/components/LanguageSwitcher.tsx` | `<select>` in the header; its "Language" label is visually hidden (`sr-only`) because the select already shows the language name |
 
 - Selected locale is persisted in `localStorage` key `nakshatra_locale`.
-- `document.documentElement.lang` is updated on every switch.
+- English is bundled with the app; every other catalog is a separate chunk that downloads the first time its
+  language is shown. On a reload with a stored language the page renders once that catalog has arrived, and
+  a switch keeps the current language on screen until the new catalog is in. If a download fails, the page
+  stays in the language it shows (English on a first load) and the switcher goes back to it.
+- `document.documentElement.lang` follows the language on screen.
 - If a key is missing in the active locale the app falls back to `en` and logs a `console.warn` **once** per key.
+  `e2e/app.spec.ts` fails if a catalog lacks a key of `en.json` or changes its `{placeholders}`, so add every
+  new key to all catalogs.
 - Numbers/currencies use `Intl.NumberFormat`; dates use `Intl.DateTimeFormat` with the active locale.
+  Bengali is formatted with Latin digits (`bn-u-nu-latn`, see `INTL_LOCALES`), because some numbers, such
+  as cart quantities and stock levels, are rendered without `formatNumber()`. Irish falls back to Irish
+  English (`['ga', 'en-IE']`): Chromium has no Irish locale data, so dates there read "4 Nov 2026" rather
+  than the US "Nov 4, 2026".
 - `formatDate()` shows a moment in time (an order's `createdAt`, a status timestamp) in the browser's
   time zone. `formatDay()` shows a calendar day that the server sends in UTC (an estimated delivery
   date, a coupon's expiry) in UTC, so it reads as the same day in every time zone; a value without a
@@ -144,16 +162,19 @@ The app uses a lightweight, zero-dependency i18n layer built on plain React cont
 
 ### Adding a new locale
 
-1. Copy `src/i18n/locales/en.json` to e.g. `src/i18n/locales/fr.json`.
-2. Translate all values (keys must stay identical).
-3. Import the new file in `src/i18n/LocaleContext.tsx`:
+1. Copy `src/i18n/locales/en.json` to e.g. `src/i18n/locales/pt.json`.
+2. Translate all values (keys and `{placeholders}` must stay identical).
+3. Add `'pt'` to the `Locale` type, `LOCALE_NAMES` (the switcher lists the locales in this order) and
+   `LOADERS`, which downloads the catalog the first time Portuguese is shown:
    ```ts
-   import fr from './locales/fr.json';
+   export type Locale = 'bn' | 'de' | 'en' | 'es' | 'fr' | 'ga' | 'hi' | 'it' | 'pt' | 'zh';
+   export const LOCALE_NAMES: Record<Locale, string> = { /* … */ it: 'Italiano', pt: 'Português', zh: '简体中文' };
+   const LOADERS: Record<Exclude<Locale, 'en'>, () => Promise<{ default: Catalog }>> = {
+     /* … */
+     pt: () => import('./locales/pt.json'),
+     zh: () => import('./locales/zh.json'),
+   };
    ```
-4. Add `'fr'` to the `Locale` type and both `CATALOGS` and `LOCALE_NAMES` maps:
-   ```ts
-   export type Locale = 'en' | 'es' | 'hi' | 'fr';
-   export const LOCALE_NAMES: Record<Locale, string> = { en: 'English', es: 'Español', hi: 'हिन्दी', fr: 'Français' };
-   const CATALOGS: Record<Locale, Catalog> = { en, es, hi, fr };
-   ```
-5. The language switcher will automatically show the new option.
+4. The language switcher will automatically show the new option.
+5. If `Intl.DateTimeFormat.supportedLocalesOf(['pt'])` is empty in Chromium, dates and numbers fall back to US
+   English; give the language a fallback in `INTL_LOCALES`, as Irish has.

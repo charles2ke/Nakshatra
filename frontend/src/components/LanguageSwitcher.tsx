@@ -13,7 +13,7 @@ export default function LanguageSwitcher() {
         onChange={e => setLocale(e.target.value as Locale)}
       >
         {(Object.entries(LOCALE_NAMES) as [Locale, string][]).map(([code, name]) => (
-          <option key={code} value={code}>{name}</option>
+          <option key={code} value={code} lang={code}>{name}</option>
         ))}
       </select>
     </div>
