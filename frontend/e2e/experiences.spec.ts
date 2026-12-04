@@ -381,6 +381,7 @@ test('quick view refreshes for-you picks without leaving home and clearing histo
   // Storage events from another tab also update the mounted home page.
   const otherTab = await context.newPage();
   await mockAllApis(otherTab);
+  await mockCatalogProducts(otherTab);
   await otherTab.goto('/');
   await otherTab.evaluate(() => localStorage.removeItem('nakshatra_recent_u1'));
   await expect(strip).toHaveCount(0);
