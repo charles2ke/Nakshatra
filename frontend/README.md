@@ -36,7 +36,13 @@ The e2e tests mock every `/api/*` call, so no backend is needed:
   `e2e/shopping.spec.ts` covers deals, recently viewed, Buy Now, reviews, questions and answers,
   stock alerts, the wish list, search refinements, saved for later, carts mixing currencies,
   addresses, delete confirmations, checkout options, order filters, returns, coupon setup, and
-  delivery and expiry dates in other time zones.
+  delivery and expiry dates in other time zones; `e2e/experiences.spec.ts` covers the mini-cart and
+  free-shipping progress, quick view, product comparison, frequently bought together, *Inspired by
+  your browsing history*, search facets and filter chips, price-drop alerts and dark mode, and runs
+  axe colour-contrast checks over those features in both themes.
+- `mockAllApis` also answers bulk cart adds, `/api/recommendations/for-you` and
+  `/api/orders/shipping-policy` (free shipping from ₹2,500). `pricedCart(lines)` builds a cart from
+  the exported `CATALOG` fixtures.
 - The route registered last wins, and `**/api/search**` also matches `/api/search/suggest`, so
   override search results with a URL predicate rather than another glob.
 - A glob is matched against the whole URL, query string included: `**/api/products/*/reviews`
@@ -45,6 +51,11 @@ The e2e tests mock every `/api/*` call, so no backend is needed:
 - Tests that assert dates pin `test.use({ timezoneId: 'UTC' })` and `page.clock.setFixedTime(...)`.
   The `west of UTC` and `east of UTC` blocks in `shopping.spec.ts` run in `America/New_York` and
   `Asia/Kolkata` time instead, so a calendar day that shifts with the browser's time zone fails them.
+- The search page's checkboxes follow the URL, so they only show as ticked after the route updates.
+  Use `click()` followed by `expect(...).toBeChecked()` rather than `check()`, which fails when the
+  state does not change at once.
+- Adding to the cart opens the mini-cart, a modal that makes the page behind it inert; close it
+  (`mini-cart-close` or `Escape`) before interacting with the page again.
 - Tests save screenshots to `e2e/screenshots/`.
 
 ## Build
@@ -59,6 +70,25 @@ npm run build
 
 - **Design tokens** live in `src/index.css` (`:root`): colours, radii, shadows and spacing. Use the
   variables instead of hard-coded hex values so a theme change stays in one place.
+- **Dark mode** overrides the colour tokens in `:root[data-theme="dark"]`, so styles built on the
+  tokens work in both themes. An inline script in `index.html` sets `data-theme` before the first
+  paint, so the wrong theme never flashes; it follows `prefers-color-scheme` until the shopper picks
+  a theme with `ThemeToggle`, and the pick is stored in `localStorage` key `nakshatra_theme`
+  (`src/theme.ts` holds the same logic for the app).
+- **The header has little spare width.** The language picker and theme toggle share a compact
+  `header-prefs` group. At 1280 px the Spanish Customer nav fits on one line with about 36 px to
+  spare, and the Admin nav already takes two lines. Check `es` and `hi` before adding a header
+  control.
+- **Dialogs and drawers** use `ModalDialog` (`src/components/ModalDialog.tsx`), a native `<dialog>`
+  opened with `showModal()`: the page behind it is inert, `Escape` or a backdrop click closes it,
+  and focus returns to the element that opened it.
+- **Adding to the cart** calls `useMiniCart().showAddedToCart(cart, addedIds)` with the server's
+  cart instead of showing a toast; the mini-cart marks the added lines and shows progress towards
+  free shipping (`FreeShippingProgress`, which reads `/api/orders/shipping-policy` once per page
+  load).
+- **Comparison**: `CompareToggle` adds a product to the list from `useCompare()` (up to four,
+  stored per user in `localStorage` key `nakshatra_compare_<userId>`), and `CompareTray` links to
+  `/compare`.
 - **Every interactive element carries a `data-testid`** so Playwright can target it without relying
   on visible text, which changes per locale.
 - **Destructive actions** (removing an address or a wish-list item, deleting a coupon or a product)
@@ -84,7 +114,8 @@ npm run build
   `Enter`, `Escape`); reuse it for any keyword field.
 - **Recently viewed** products are kept per user in the browser (`localStorage` key
   `nakshatra_recent_<userId>`, the last 10 product ids) by `useRecentlyViewed`; the history is not
-  stored on the server.
+  stored on the server. `useForYou` sends those ids to `/api/recommendations/for-you` for the
+  *Inspired by your browsing history* strip.
 
 ---
 
@@ -100,7 +131,7 @@ The app uses a lightweight, zero-dependency i18n layer built on plain React cont
 | `src/i18n/locales/en.json` | English catalog (default) |
 | `src/i18n/locales/es.json` | Spanish catalog |
 | `src/i18n/locales/hi.json` | Hindi catalog |
-| `src/components/LanguageSwitcher.tsx` | `<select>` in the header |
+| `src/components/LanguageSwitcher.tsx` | `<select>` in the header; its "Language" label is visually hidden (`sr-only`) because the select already shows the language name |
 
 - Selected locale is persisted in `localStorage` key `nakshatra_locale`.
 - `document.documentElement.lang` is updated on every switch.

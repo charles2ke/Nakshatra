@@ -1,9 +1,13 @@
 import { useState, useEffect, useCallback, useLayoutEffect, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import { getNotifications, markNotificationRead, markAllNotificationsRead, errorMessage } from '../api/client';
 import type { AppNotification } from '../api/client';
 import { usePersona } from '../context/PersonaContext';
 import { useBadges } from '../context/BadgeContext';
 import { useLocale } from '../i18n/LocaleContext';
+
+// Alerts about a product (its reference is the product id) link straight to it.
+const PRODUCT_TOPICS = ['wishlist.price-dropped', 'products.back-in-stock'];
 
 export default function NotificationsPage() {
   const { t, formatDate } = useLocale();
@@ -96,6 +100,11 @@ export default function NotificationsPage() {
           >
             <div className="notification-title">{n.title}</div>
             <div>{n.body}</div>
+            {PRODUCT_TOPICS.includes(n.topic) && n.reference && (
+              <Link to={`/product/${encodeURIComponent(n.reference)}`} className="section-link" data-testid={`notification-link-${n.id}`}>
+                {t('notifications.viewProduct')}
+              </Link>
+            )}
             <div className="timeline-time">{formatDate(n.createdAt)}</div>
             {!n.read && (
               <button data-testid={`notification-read-${n.id}`} onClick={() => handleRead(n.id)}>

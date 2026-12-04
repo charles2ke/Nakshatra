@@ -37,6 +37,13 @@ export interface Product {
 export interface CartItem { productId: string; name: string; price: number; quantity: number; currency?: string | null; }
 /** `currency` is null when the cart is empty or its lines are priced in different currencies. */
 export interface Cart { userId: string; items: CartItem[]; savedForLater?: CartItem[]; subtotal: number; currency?: string | null; }
+/** The line's currency code, normalised; null when the line was stored without one. */
+export const lineCurrency = (item: Pick<CartItem, 'currency'>) => item.currency?.trim().toUpperCase() || null;
+/** The one currency every line is priced in, or null when the cart is empty, mixes currencies or has a line without one. */
+export function cartCurrencyOf(items: Pick<CartItem, 'currency'>[]) {
+  const first = items[0] ? lineCurrency(items[0]) : null;
+  return first && items.every(item => lineCurrency(item) === first) ? first : null;
+}
 export type OrderStatus = 'Created'|'AwaitingPayment'|'Paid'|'Packed'|'Shipped'|'Delivered'|'Cancelled'|'ReturnRequested'|'Returned';
 export type DeliverySpeed = 'Standard' | 'Expedited' | 'OneDay';
 export interface OrderItem { productId: string; name: string; price: number; quantity: number; }
@@ -54,7 +61,13 @@ export type PaymentStatus = 'Authorized'|'Captured'|'Failed'|'Refunded';
 export interface Payment { id: string; orderId: string; amount: number; currency: string; status: PaymentStatus; method: PaymentMethod; maskedInstrument: string; createdAt: string; }
 export interface InvoiceLine { description: string; amount: number; }
 export interface Invoice { id: string; orderId: string; userId: string; lines: InvoiceLine[]; subtotal: number; tax: number; total: number; currency: string; issuedAt: string; paid: boolean; }
-export interface SearchResult { items: Product[]; total: number; page: number; pageSize: number; }
+export interface FacetValue<T> { value: T; count: number; }
+/**
+ * How many results each refinement would give. Each facet counts the matches for every other active filter,
+ * so a category's count is what choosing that category would show. `ratings` counts products rated at least `value`.
+ */
+export interface SearchFacets { categories: FacetValue<string>[]; ratings: FacetValue<number>[]; inStock: number; deals: number; }
+export interface SearchResult { items: Product[]; total: number; page: number; pageSize: number; facets?: SearchFacets; }
 export type SearchSort = 'relevance' | 'price-asc' | 'price-desc' | 'rating' | 'newest';
 export interface SearchParams {
   q?: string; category?: string; minPrice?: number; maxPrice?: number; page?: number; pageSize?: number;
@@ -83,6 +96,8 @@ export const dealPercent = (p: Pick<Product, 'price' | 'listPrice'>) =>
   p.listPrice != null && p.listPrice > p.price ? Math.round((1 - p.price / p.listPrice) * 100) : 0;
 /** At or below this many units the portal warns that a product is nearly sold out. */
 export const LOW_STOCK_THRESHOLD = 5;
+/** The most of one product a shopper can pick at a time. */
+export const MAX_QUANTITY = 10;
 
 export const searchProducts = (params: SearchParams) => {
   const qs = new URLSearchParams();
@@ -94,6 +109,9 @@ export const searchSuggest = (q: string) => request<string[]>(`/api/search/sugge
 export const getCart = (userId: string) => request<Cart>(`/api/cart/${userId}`);
 export const addToCart = (userId: string, productId: string, quantity: number) =>
   request<{ cart: Cart; recommendations: Product[] }>(`/api/cart/${userId}/items`, { method: 'POST', body: JSON.stringify({ productId, quantity }) });
+/** Adds several products in one step; if any of them cannot be added, the cart is left unchanged. */
+export const bulkAddToCart = (userId: string, items: { productId: string; quantity: number }[]) =>
+  request<Cart>(`/api/cart/${userId}/items/bulk`, { method: 'POST', body: JSON.stringify({ items }) });
 export const updateCartItem = (userId: string, productId: string, quantity: number) =>
   request<Cart>(`/api/cart/${userId}/items/${productId}`, { method: 'PUT', body: JSON.stringify({ productId, quantity }) });
 export const removeFromCart = (userId: string, productId: string) => request<Cart>(`/api/cart/${userId}/items/${productId}`, { method: 'DELETE' });
@@ -139,6 +157,13 @@ export const formatAddress = (a: AddressInput) =>
     .join(', ');
 
 export const getAlsoPurchased = (productId: string, limit = 5) => request<Product[]>(`/api/recommendations/also-purchased/${productId}?limit=${limit}`);
+/** In-stock products related to the ones the shopper viewed (most recent first), leaving out the viewed ones. */
+export const getForYou = (viewed: string[], limit = 8) => {
+  const qs = new URLSearchParams();
+  viewed.forEach(id => qs.append('viewed', id));
+  qs.set('limit', String(limit));
+  return request<Product[]>(`/api/recommendations/for-you?${qs}`);
+};
 
 export interface Review {
   id: string; productId: string; userId: string; title: string; body: string; rating: number; mediaIds: string[]; createdAt: string;
@@ -184,6 +209,9 @@ export interface CheckoutQuote {
   deliverySpeed: DeliverySpeed; estimatedDelivery: string; deliveryOptions: DeliveryOption[]; freeShippingThreshold: number;
 }
 export const quoteOrder = (body: CheckoutRequest) => request<CheckoutQuote>('/api/orders/quote', { method: 'POST', body: JSON.stringify(body) });
+/** Standard shipping is free once the subtotal after coupons reaches the threshold; it applies to every currency. */
+export interface ShippingPolicy { freeShippingThreshold: number; standardShippingFee: number; }
+export const getShippingPolicy = () => request<ShippingPolicy>('/api/orders/shipping-policy');
 export const createOrder = (body: CheckoutRequest & { userId: string; shippingAddress: string }) =>
   request<Order>('/api/orders', { method: 'POST', body: JSON.stringify(body) });
 export const getAllOrders = () => request<Order[]>('/api/orders');

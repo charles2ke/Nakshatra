@@ -11,7 +11,7 @@ export const DEAL_PRODUCT = {
   currency: 'INR', stock: 3, vendorId: 'v1', imageUrl: '', tags: ['brass', 'diya'], averageRating: 4.6, reviewCount: 128,
 };
 
-const CATALOG = [...PRODUCTS, DEAL_PRODUCT];
+export const CATALOG = [...PRODUCTS, DEAL_PRODUCT];
 
 export const REVIEWS = [
   { id: 'r1', productId: 'p1', userId: 'u1', title: 'Lovely fabric', body: 'The silk feels premium.', rating: 5, mediaIds: [], createdAt: '2024-06-01T10:00:00Z', verifiedPurchase: true, helpfulCount: 0 },
@@ -39,6 +39,21 @@ export const CART = {
   subtotal: 2999,
   currency: 'INR',
 };
+
+export interface CartLine { productId: string; quantity: number }
+
+/** u1's cart holding `lines`, priced from the catalog fixtures the way the cart service prices it; repeated products share a line. */
+export function pricedCart(lines: CartLine[]) {
+  const items: (typeof CART.items)[number][] = [];
+  for (const { productId, quantity } of lines) {
+    const product = CATALOG.find(p => p.id === productId);
+    const line = items.find(item => item.productId === productId);
+    if (line) line.quantity += quantity;
+    else if (product) items.push({ productId, name: product.name, price: product.price, quantity, currency: product.currency });
+  }
+  const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  return { userId: CART.userId, items, subtotal, currency: items.length ? CART.currency : null };
+}
 
 export const ORDER = {
   id: 'ord-001-0000-0000-0000',
@@ -386,13 +401,21 @@ export async function mockAllApis(page: Page) {
     }
   });
   await page.route('**/api/cart/**/items', route => route.fulfill({ json: { cart: CART, recommendations: [PRODUCTS[1]] } }));
+  await page.route('**/api/cart/*/items/bulk', route => {
+    const { items } = route.request().postDataJSON() as { items: CartLine[] };
+    route.fulfill({ json: pricedCart([...CART.items, ...items]) });
+  });
   // Saved for later
   await page.route('**/api/cart/*/items/*/save-for-later', route => route.fulfill({ json: { ...CART, items: [], subtotal: 0, savedForLater: CART.items } }));
   await page.route('**/api/cart/*/saved/*', route => route.fulfill({ json: { ...CART, items: [], subtotal: 0, savedForLater: [] } }));
   await page.route('**/api/cart/*/saved/*/move-to-cart', route => route.fulfill({ json: { ...CART, savedForLater: [] } }));
 
-  // Recommendations
+  // Recommendations. "For you" leaves out what was viewed and anything out of stock, like the service.
   await page.route('**/api/recommendations/**', route => route.fulfill({ json: [PRODUCTS[1]] }));
+  await page.route(url => url.pathname === '/api/recommendations/for-you', route => {
+    const viewed = new URL(route.request().url()).searchParams.getAll('viewed');
+    route.fulfill({ json: viewed.length ? CATALOG.filter(p => !viewed.includes(p.id) && p.stock > 0) : [] });
+  });
 
   // Orders - generic first, specific last
   await page.route('**/api/orders', route => {
@@ -420,6 +443,9 @@ export async function mockAllApis(page: Page) {
     route.fulfill({ json: { ...ORDER, id: segments(route)[3], status: 'ReturnRequested', returnReason: reason } });
   });
   await page.route('**/api/orders/*/return/complete', route => route.fulfill({ json: { ...ORDER, id: segments(route)[3], status: 'Returned' } }));
+  await page.route('**/api/orders/shipping-policy', route => route.fulfill({
+    json: { freeShippingThreshold: CHECKOUT.freeShippingThreshold, standardShippingFee: CHECKOUT.fees.Standard },
+  }));
 
   // Fulfillment - generic first, specific last
   await page.route('**/api/fulfillment/shipments', route => route.fulfill({ json: SHIPMENTS }));

@@ -5,7 +5,7 @@ export default function LanguageSwitcher() {
   const { locale, setLocale, t } = useLocale();
   return (
     <div className="lang-switcher" data-testid="lang-switcher">
-      <label htmlFor="lang-select" className="lang-label">{t('lang.switcher.label')}:</label>
+      <label htmlFor="lang-select" className="sr-only">{t('lang.switcher.label')}</label>
       <select
         id="lang-select"
         data-testid="lang-select"

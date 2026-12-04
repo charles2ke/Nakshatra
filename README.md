@@ -85,24 +85,34 @@ before payment is taken, and the header shows the cart size and the number of un
 
 The shopping experience follows the familiar large-marketplace patterns:
 
-- **Discovery** — a deals strip (list price vs. price) and recently viewed products on the home
-  page, star ratings on product cards, and search refinements for minimum rating, in-stock only,
-  deals only and sort order (price, rating, newest).
+- **Discovery** — a deals strip (list price vs. price), recently viewed products and *Inspired by
+  your browsing history* picks on the home page, star ratings on product cards, and search
+  refinements for category, minimum rating, in-stock only, deals only and sort order (price,
+  rating, newest). Each refinement shows how many results it would return, and the active filters
+  appear as chips that remove one filter at a time (or all at once). Product cards open a *Quick
+  view* dialog and can be added to a side-by-side comparison of up to four products, which marks
+  the lowest price and the top rating.
 - **Product page** — reviews marked *Verified Purchase* (with a verified-only filter) and helpful
   votes (the page remembers which reviews the shopper has already voted on), customer questions
-  and answers, *Notify me when available* for sold-out products, *Add to Wish List* and *Buy Now*
-  (checks out the single product without touching the cart). A review posted while the order
-  service is unreachable is checked again in the background and gets the badge once the purchase
-  is confirmed.
-- **Cart and checkout** — *Save for later*, a wish list (*Move to cart* refuses sold-out
-  products), an address book with a default address, coupon codes, Standard / Expedited / One-Day
-  delivery with an estimated delivery date, free standard shipping above a threshold, and gift wrap
-  with a gift message. Each line keeps its product's currency, and fees and coupons are not
-  converted, so a cart that mixes currencies must be split (save some lines for later) before
-  checkout.
+  and answers, *Frequently bought together* (pick the products and add them all in one step;
+  sold-out products are left out), *Notify me when available* for sold-out products, *Add to Wish
+  List* and *Buy Now* (checks out the single product without touching the cart). A review posted
+  while the order service is unreachable is checked again in the background and gets the badge
+  once the purchase is confirmed.
+- **Cart and checkout** — adding a product opens a slide-out mini-cart that shows how far the cart
+  is from free shipping (the cart page shows the same progress bar), *Save for later*, a wish list
+  (*Move to cart* refuses sold-out products; when a saved product's price drops below its price
+  when added, the shopper gets a notification, also sent by email when SMTP is configured), an
+  address book with a default address, coupon codes,
+  Standard / Expedited / One-Day delivery with an estimated delivery date, free standard shipping
+  above a threshold, and gift wrap with a gift message. Each line keeps its product's currency, and
+  fees and coupons are not converted, so a cart that mixes currencies must be split (save some
+  lines for later) before checkout.
 - **After purchase** — order search and status/time filters, estimated delivery on each order,
   *Buy it again*, and returns within 30 days of delivery: the fulfillment agent receives the
   return, which restocks the items and refunds the payment.
+- **Dark mode** — the portal follows the device's light or dark setting until the shopper picks a
+  theme with the header toggle; the choice is remembered in the browser.
 
 Destructive actions — removing an address or a wish-list item, deleting a coupon or a product —
 ask for an inline confirmation first.
@@ -181,9 +191,9 @@ rolling back requires explicitly migrating the new documents back. MongoDB write
 acknowledgement; the in-memory fallback is shared only within one process. MongoDB's 16 MiB
 document limit applies to each address book.
 
-Several tests (address books, cart and wish-list moves, reviews and answers, stock alerts and
-rating aggregates) also have MongoDB variants. They are skipped unless `NAKSHATRA_TEST_MONGO` is
-set to a MongoDB connection string when you run `dotnet test`.
+Several tests (address books, cart and wish-list moves, wish-list price alerts, reviews and
+answers, stock alerts and rating aggregates) also have MongoDB variants. They are skipped unless
+`NAKSHATRA_TEST_MONGO` is set to a MongoDB connection string when you run `dotnet test`.
 
 ## External integrations
 
