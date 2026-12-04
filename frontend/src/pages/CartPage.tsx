@@ -1,11 +1,12 @@
 import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { getCart, removeFromCart, updateCartItem, saveForLater, moveSavedToCart, removeSaved, errorMessage } from '../api/client';
+import { getCart, removeFromCart, updateCartItem, saveForLater, moveSavedToCart, removeSaved, errorMessage, lineCurrency } from '../api/client';
 import type { Cart, CartItem } from '../api/client';
 import { usePersona } from '../context/PersonaContext';
 import { useBadges } from '../context/BadgeContext';
 import { useLocale } from '../i18n/LocaleContext';
 import { useToast } from '../hooks/useToast';
+import FreeShippingProgress from '../components/FreeShippingProgress';
 
 export default function CartPage() {
   const { currentUser } = usePersona();
@@ -67,7 +68,6 @@ function CartContents() {
   if (!currentUser) return <div>{t('cart.noUser')}</div>;
 
   const saved = cart?.savedForLater ?? [];
-  const lineCurrency = (item: CartItem) => item.currency?.trim().toUpperCase() || null;
   const linePrice = (item: CartItem) => {
     const currency = lineCurrency(item);
     return currency ? formatCurrency(item.price, currency) : `${formatNumber(item.price)} (${t('cart.unknownCurrency')})`;
@@ -133,6 +133,9 @@ function CartContents() {
             <div className="notice" id="cart-mixed-currencies" data-testid="cart-mixed-currencies">{t('cart.mixedCurrencies')}</div>
           ) : (
             <div id="cart-subtotal" data-testid="cart-subtotal">{t('cart.subtotal')}: {formatCurrency(cart.subtotal, cartCurrency!)}</div>
+          )}
+          {!unknownCurrencies && !mixedCurrencies && cartCurrency && (
+            <FreeShippingProgress subtotal={cart.subtotal} currency={cartCurrency} testId="cart-free-shipping" />
           )}
           <button
             data-testid="checkout-btn"

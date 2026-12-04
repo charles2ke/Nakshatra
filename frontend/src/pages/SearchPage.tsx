@@ -1,12 +1,14 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import type { FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { searchProducts, addToCart, getCategories } from '../api/client';
 import type { SearchResult, Product, SearchSort } from '../api/client';
 import ProductCard from '../components/ProductCard';
+import QuickViewDialog from '../components/QuickViewDialog';
 import SuggestInput from '../components/SuggestInput';
 import { usePersona } from '../context/PersonaContext';
 import { useBadges } from '../context/BadgeContext';
+import { useMiniCart } from '../context/miniCart';
 import { useLocale } from '../i18n/LocaleContext';
 import { useToast } from '../hooks/useToast';
 
@@ -14,10 +16,23 @@ const PAGE_SIZE = 12;
 const FILTERS = ['q', 'category', 'minPrice', 'maxPrice', 'minRating', 'inStock', 'deals', 'sort'] as const;
 const SORTS: SearchSort[] = ['price-asc', 'price-desc', 'rating', 'newest'];
 const RATINGS = ['4', '3', '2', '1'];
+type ChipKey = 'category' | 'minPrice' | 'maxPrice' | 'minRating' | 'inStock' | 'deals';
+
+/** A text box's value while the shopper types; it follows the URL whenever that changes (back/forward, a removed chip). */
+function useUrlDraft(value: string) {
+  const [draft, setDraft] = useState(value);
+  const [draftFor, setDraftFor] = useState(value);
+  if (draftFor !== value) {
+    setDraftFor(value);
+    setDraft(value);
+  }
+  return [draft, setDraft] as const;
+}
 
 export default function SearchPage() {
   const { currentUser } = usePersona();
   const { syncCart } = useBadges();
+  const { showAddedToCart } = useMiniCart();
   const { t, formatNumber } = useLocale();
   const { toast, showToast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -39,13 +54,14 @@ export default function SearchPage() {
   const loading = loaded.key !== searchKey;
   const result = loaded.result;
 
-  // The keyword box is controlled for type-ahead; follow the URL when it changes (e.g. back/forward).
-  const [keywords, setKeywords] = useState(q);
-  const [keywordsFor, setKeywordsFor] = useState(q);
-  if (keywordsFor !== q) {
-    setKeywordsFor(q);
-    setKeywords(q);
-  }
+  const [keywords, setKeywords] = useUrlDraft(q);
+  const [categoryDraft, setCategoryDraft] = useUrlDraft(category);
+  const [minPriceDraft, setMinPriceDraft] = useUrlDraft(minPrice);
+  const [maxPriceDraft, setMaxPriceDraft] = useUrlDraft(maxPrice);
+  const [quickView, setQuickView] = useState<Product | null>(null);
+  const chipList = useRef<HTMLDivElement>(null);
+  // Which chip was removed, so focus can move to its neighbour once the page has updated.
+  const removedChip = useRef<number | null>(null);
 
   const [categories, setCategories] = useState<string[]>([]);
   useEffect(() => {
@@ -73,6 +89,15 @@ export default function SearchPage() {
     return () => { current = false; };
   }, [q, category, minPrice, maxPrice, minRating, inStock, deals, sort, page, searchKey]);
 
+  useEffect(() => {
+    const index = removedChip.current;
+    if (index === null) return;
+    removedChip.current = null;
+    const chips = chipList.current?.querySelectorAll<HTMLButtonElement>('.filter-chip');
+    const next = chips?.length ? chips[Math.min(index, chips.length - 1)] : null;
+    (next ?? document.getElementById('search-keywords'))?.focus();
+  }, [searchKey]);
+
   function navigate(next: URLSearchParams) {
     if (next.toString() !== searchParams.toString()) setSearchParams(next);
   }
@@ -96,6 +121,15 @@ export default function SearchPage() {
     navigate(p);
   }
 
+  // Clearing the filters keeps what was searched for and how it is sorted.
+  function clearFilters() {
+    const p = new URLSearchParams();
+    if (q) p.set('q', q);
+    if (sort) p.set('sort', sort);
+    navigate(p);
+    removedChip.current = 0;
+  }
+
   function goToPage(next: number) {
     const p = new URLSearchParams(searchParams);
     if (next > 1) p.set('page', String(next)); else p.delete('page');
@@ -108,11 +142,29 @@ export default function SearchPage() {
     try {
       const res = await addToCart(currentUser.id, p.id, 1);
       syncCart(res.cart);
-      showToast(t('home.addedToCart', { name: p.name }));
+      showAddedToCart(res.cart, [p.id]);
     } catch { showToast(t('home.addToCartFailed')); }
   }
 
   const totalPages = result ? Math.max(1, Math.ceil(result.total / (result.pageSize || PAGE_SIZE))) : 1;
+  // Older services answer without facets; the page then simply shows no counts.
+  const facets = result?.facets;
+  const withCount = (label: string, count: number | undefined) =>
+    count === undefined ? label : t('search.withCount', { label, count: formatNumber(count) });
+  const priceLabel = (value: string) => (Number.isFinite(Number(value)) ? formatNumber(Number(value)) : value);
+  const chips: { key: ChipKey; label: string }[] = [
+    ...(category ? [{ key: 'category' as const, label: t('search.chip.category', { value: category }) }] : []),
+    ...(minPrice ? [{ key: 'minPrice' as const, label: t('search.chip.minPrice', { value: priceLabel(minPrice) }) }] : []),
+    ...(maxPrice ? [{ key: 'maxPrice' as const, label: t('search.chip.maxPrice', { value: priceLabel(maxPrice) }) }] : []),
+    ...(minRating ? [{ key: 'minRating' as const, label: t('search.ratingAndUp', { stars: formatNumber(Number(minRating)) }) }] : []),
+    ...(inStock ? [{ key: 'inStock' as const, label: t('search.inStockOnly') }] : []),
+    ...(deals ? [{ key: 'deals' as const, label: t('search.dealsOnly') }] : []),
+  ];
+
+  function removeChip(key: ChipKey, index: number) {
+    removedChip.current = index;
+    setParam(key, '');
+  }
 
   return (
     <div data-testid="search-page">
@@ -127,13 +179,14 @@ export default function SearchPage() {
           onChange={setKeywords}
           onSelect={s => { setKeywords(s); setParam('q', s); }}
           onBlur={e => setParam('q', e.target.value)}
+          id="search-keywords"
         />
-        <input data-testid="search-category" name="category" list="search-category-options" aria-label={t('search.category')} placeholder={t('search.category')} defaultValue={category} onBlur={e => setParam('category', e.target.value)} />
+        <input data-testid="search-category" name="category" list="search-category-options" aria-label={t('search.category')} placeholder={t('search.category')} value={categoryDraft} onChange={e => setCategoryDraft(e.target.value)} onBlur={e => setParam('category', e.target.value)} />
         <datalist id="search-category-options" data-testid="search-category-options">
           {categories.map(c => <option key={c} value={c} />)}
         </datalist>
-        <input data-testid="search-min-price" name="minPrice" aria-label={t('search.minPrice')} placeholder={t('search.minPrice')} type="number" defaultValue={minPrice} onBlur={e => setParam('minPrice', e.target.value)} />
-        <input data-testid="search-max-price" name="maxPrice" aria-label={t('search.maxPrice')} placeholder={t('search.maxPrice')} type="number" defaultValue={maxPrice} onBlur={e => setParam('maxPrice', e.target.value)} />
+        <input data-testid="search-min-price" name="minPrice" aria-label={t('search.minPrice')} placeholder={t('search.minPrice')} type="number" value={minPriceDraft} onChange={e => setMinPriceDraft(e.target.value)} onBlur={e => setParam('minPrice', e.target.value)} />
+        <input data-testid="search-max-price" name="maxPrice" aria-label={t('search.maxPrice')} placeholder={t('search.maxPrice')} type="number" value={maxPriceDraft} onChange={e => setMaxPriceDraft(e.target.value)} onBlur={e => setParam('maxPrice', e.target.value)} />
         <button type="submit" data-testid="search-apply-btn">{t('search.apply')}</button>
         <div className="search-refinements">
           <label>
@@ -150,19 +203,60 @@ export default function SearchPage() {
             {t('search.customerRating')}
             <select data-testid="search-min-rating" name="minRating" value={minRating} onChange={e => setParam('minRating', e.target.value)}>
               <option value="">{t('search.anyRating')}</option>
-              {RATINGS.map(r => <option key={r} value={r}>{t('search.ratingAndUp', { stars: formatNumber(Number(r)) })}</option>)}
+              {RATINGS.map(r => (
+                <option key={r} value={r}>
+                  {withCount(t('search.ratingAndUp', { stars: formatNumber(Number(r)) }), facets?.ratings.find(f => String(f.value) === r)?.count)}
+                </option>
+              ))}
             </select>
           </label>
           <label className="checkbox-label">
             <input type="checkbox" data-testid="search-in-stock" name="inStock" value="true" checked={inStock} onChange={e => setParam('inStock', e.target.checked ? 'true' : '')} />
-            {t('search.inStockOnly')}
+            {withCount(t('search.inStockOnly'), facets?.inStock)}
           </label>
           <label className="checkbox-label">
             <input type="checkbox" data-testid="search-deals" name="deals" value="true" checked={deals} onChange={e => setParam('deals', e.target.checked ? 'true' : '')} />
-            {t('search.dealsOnly')}
+            {withCount(t('search.dealsOnly'), facets?.deals)}
           </label>
         </div>
       </form>
+      {facets && facets.categories.length > 0 && (
+        <div className="facet-group" role="group" aria-labelledby="facet-category-title" data-testid="facet-categories">
+          <span id="facet-category-title" className="facet-title">{t('search.category')}</span>
+          {facets.categories.map(f => {
+            const active = category.toLowerCase() === f.value.toLowerCase();
+            return (
+              <button
+                key={f.value}
+                type="button"
+                className={active ? 'facet-option active' : 'facet-option'}
+                data-testid={`facet-category-${f.value}`}
+                aria-pressed={active}
+                onClick={() => setParam('category', active ? '' : f.value)}
+              >
+                {f.value} <span className="facet-count">({formatNumber(f.count)})</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {chips.length > 0 && (
+        <div className="filter-chips" ref={chipList} role="group" aria-label={t('search.activeFilters')} data-testid="filter-chips">
+          {chips.map((chip, index) => (
+            <button
+              key={chip.key}
+              type="button"
+              className="filter-chip"
+              data-testid={`filter-chip-${chip.key}`}
+              aria-label={t('search.removeFilter', { filter: chip.label })}
+              onClick={() => removeChip(chip.key, index)}
+            >
+              {chip.label} <span aria-hidden="true">✕</span>
+            </button>
+          ))}
+          <button type="button" className="btn-link" data-testid="filter-clear-all" onClick={clearFilters}>{t('search.clearFilters')}</button>
+        </div>
+      )}
       <div className="toast-region" role="status" aria-live="polite">
         {toast && <div className="toast" data-testid="cart-toast">{toast}</div>}
       </div>
@@ -176,7 +270,7 @@ export default function SearchPage() {
       )}
       <div data-testid="search-results" className="product-grid">
         {!loading && result?.items.map(p => (
-          <ProductCard key={p.id} product={p} onAddToCart={currentUser ? handleAddToCart : undefined} />
+          <ProductCard key={p.id} product={p} onAddToCart={currentUser ? handleAddToCart : undefined} onQuickView={setQuickView} showCompare />
         ))}
       </div>
       {result && <div data-testid="search-total">{t('search.total')}: {formatNumber(result.total)}</div>}
@@ -193,6 +287,7 @@ export default function SearchPage() {
           </button>
         </nav>
       )}
+      <QuickViewDialog product={quickView} onClose={() => setQuickView(null)} />
     </div>
   );
 }

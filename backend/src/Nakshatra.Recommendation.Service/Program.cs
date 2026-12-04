@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Mvc;
 using Nakshatra.Recommendation.Service;
 using Nakshatra.Shared;
 using Nakshatra.Shared.Http;
@@ -50,6 +51,66 @@ app.MapGet("/api/recommendations/also-purchased/{productId}", async (
     return Results.Ok(ranked);
 });
 
+// "Inspired by your browsing history": products bought together with the recently viewed ones (the most
+// recent view counts most), then in-stock products sharing their categories or tags. Viewed products are
+// never suggested back.
+app.MapGet("/api/recommendations/for-you", async (
+    [FromQuery] string[]? viewed,
+    int? limit,
+    IDocumentRepository<CoPurchaseGraph> repo,
+    CatalogClient catalog,
+    CancellationToken ct) =>
+{
+    var take = Math.Clamp(limit ?? 8, 1, 20);
+    var seeds = (viewed ?? []).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct().Take(MaxViewed).ToList();
+    if (seeds.Count == 0)
+    {
+        return Results.Ok(Array.Empty<Product>());
+    }
+
+    var catalogProducts = await catalog.GetProductsAsync(ct);
+    var products = catalogProducts.Where(p => p.Stock > 0).ToList();
+    var byId = products.ToDictionary(p => p.Id);
+    var scores = new Dictionary<string, double>();
+    for (var i = 0; i < seeds.Count; i++)
+    {
+        var graph = await repo.GetAsync(seeds[i], ct);
+        foreach (var (id, count) in graph?.Counts ?? [])
+        {
+            if (!seeds.Contains(id) && byId.ContainsKey(id))
+            {
+                scores[id] = scores.GetValueOrDefault(id) + count / (double)(i + 1);
+            }
+        }
+    }
+
+    var ranked = scores
+        .OrderByDescending(kv => kv.Value)
+        .ThenBy(kv => byId[kv.Key].Name, StringComparer.OrdinalIgnoreCase)
+        .Select(kv => byId[kv.Key])
+        .Take(take)
+        .ToList();
+
+    if (ranked.Count < take)
+    {
+        var viewedProducts = catalogProducts.Where(p => seeds.Contains(p.Id)).ToList();
+        var categories = viewedProducts.Select(p => p.Category).Where(c => !string.IsNullOrWhiteSpace(c)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var tags = viewedProducts.SelectMany(p => p.Tags).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        ranked.AddRange(products
+            .Where(p => !seeds.Contains(p.Id) && ranked.All(r => r.Id != p.Id))
+            .Select(p => (Product: p, SameCategory: categories.Contains(p.Category), SharedTags: p.Tags.Count(tags.Contains)))
+            .Where(c => c.SameCategory || c.SharedTags > 0)
+            .OrderByDescending(c => c.SameCategory)
+            .ThenByDescending(c => c.SharedTags)
+            .ThenByDescending(c => c.Product.AverageRating)
+            .ThenBy(c => c.Product.Name, StringComparer.OrdinalIgnoreCase)
+            .Take(take - ranked.Count)
+            .Select(c => c.Product));
+    }
+
+    return Results.Ok(ranked);
+});
+
 // Lets the cart service replay a basket so co-purchase data improves before checkout.
 app.MapPost("/api/recommendations/basket", async (
     BasketSignal signal,
@@ -94,4 +155,8 @@ static async Task SeedCoPurchaseAsync(IServiceProvider services)
 
 public record BasketSignal(List<string> ProductIds);
 
-public partial class Program;
+public partial class Program
+{
+    /// <summary>Only the most recent views are considered, which also bounds the graph reads per request.</summary>
+    private const int MaxViewed = 10;
+}

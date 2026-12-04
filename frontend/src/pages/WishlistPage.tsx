@@ -16,7 +16,7 @@ export default function WishlistPage() {
 
 function Wishlist() {
   const { currentUser } = usePersona();
-  const { t, formatCurrency, formatDate } = useLocale();
+  const { t, formatCurrency, formatDate, formatNumber } = useLocale();
   const { syncCart } = useBadges();
   const { toast, showToast } = useToast();
   // Remembers whose list it is, so switching persona never shows the previous user's list.
@@ -70,6 +70,8 @@ function Wishlist() {
     finally { if (active.current) { setBusyProductId(null); setConfirmingRemove(null); } }
   }
 
+  const dropped = list?.items.filter(item => item.priceDropped).length ?? 0;
+
   return (
     <div data-testid="wishlist-page">
       <h1>{t('wishlist.title')}</h1>
@@ -82,6 +84,16 @@ function Wishlist() {
         <div className="empty-state" data-testid="wishlist-empty">
           {t('wishlist.empty')} <Link to="/search">{t('wishlist.browse')}</Link>
         </div>
+      )}
+      {list && list.items.length > 0 && (
+        <>
+          {dropped > 0 && (
+            <div className="notice price-drop-summary" data-testid="wishlist-price-drop-summary">
+              {dropped === 1 ? t('wishlist.priceDropSummaryOne') : t('wishlist.priceDropSummary', { count: formatNumber(dropped) })}
+            </div>
+          )}
+          <p className="wishlist-alerts-note" data-testid="wishlist-alerts-note">{t('wishlist.alertsNote')}</p>
+        </>
       )}
       {list && list.items.length > 0 && (
         <ul className="wishlist" data-testid="wishlist-items">

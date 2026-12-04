@@ -143,18 +143,18 @@ Ports shown are the local development ports (`launchSettings.json`, and the gate
 | **Gateway** | Single ingress, CORS, `/api/*` routing to the owning service | `/health`, `/api/**` | — | — |
 | **User** | Users and personas; per-user address books with one default address | `/api/users`, `/api/personas`, `/api/users/by-persona/{persona}`, `/api/users/{userId}/addresses` (`/{addressId}`, `/{addressId}/default`) | — | — |
 | **Vendor** | Vendor master data | `/api/vendors` | — | — |
-| **Catalog** | Product master data (list price for deals, rating aggregates), stock reservation and release, reviews (verified purchase checked against the order service, and re-checked in the background when it could not be reached; helpful votes, with `?userId=` reporting whether that shopper already voted), customer questions and answers, back-in-stock alerts | `/api/products`, `/api/products/{id}/reserve`, `/api/products/{id}/release`, `/api/products/categories`, `/api/products/{id}/reviews`, `.../reviews/{reviewId}/helpful`, `/api/products/{id}/questions`, `.../questions/{questionId}/answers`, `/api/products/{id}/stock-alerts` | `products.back-in-stock` | — |
-| **Search** | Keyword search, filtering (including minimum rating, in stock and deals), sorting (relevance, price, rating, newest), paging and type-ahead over catalog data | `/api/search`, `/api/search/suggest` | — | — |
-| **Cart** | Per-user cart lines (each priced in its product's currency; the cart has a currency only while every line shares one), saved-for-later lines and wish lists (moving a sold-out product to the cart is refused with `409`); ordered lines are removed once the order is placed, except for Buy Now orders, which never came from the cart | `/api/cart/{userId}` and item add/update/remove, `.../items/{productId}/save-for-later`, `.../saved/{productId}/move-to-cart`, `/api/wishlist/{userId}` | `cart.item-added` | `orders.created` |
-| **Recommendation** | Co-purchase graph, "also purchased", basket recommendations | `/api/recommendations/also-purchased/{productId}`, `/api/recommendations/basket` | — | `orders.created` |
-| **Order** | Order creation with all-or-nothing stock reservation, pricing in the currency every line shares (coupon discount, delivery fee, gift wrap and tax), delivery speeds with estimated delivery dates, coupons, status transitions, cancellation (releases stock until the order ships), returns within 30 days of delivery | `/api/orders`, `/api/orders/quote`, `/api/orders/{id}/status`, `/api/orders/{id}/cancel`, `/api/orders/{id}/return`, `/api/orders/{id}/return/complete`, `/api/coupons` | `orders.created`, `orders.status-changed` | `payments.completed` |
+| **Catalog** | Product master data (list price for deals, rating aggregates), stock reservation and release, reviews (verified purchase checked against the order service, and re-checked in the background when it could not be reached; helpful votes, with `?userId=` reporting whether that shopper already voted), customer questions and answers, back-in-stock alerts, price-drop announcements | `/api/products`, `/api/products/{id}/reserve`, `/api/products/{id}/release`, `/api/products/categories`, `/api/products/{id}/reviews`, `.../reviews/{reviewId}/helpful`, `/api/products/{id}/questions`, `.../questions/{questionId}/answers`, `/api/products/{id}/stock-alerts` | `products.back-in-stock`, `products.price-dropped` | — |
+| **Search** | Keyword search, filtering (including category, minimum rating, in stock and deals), result counts per refinement (facets), sorting (relevance, price, rating, newest), paging and type-ahead over catalog data | `/api/search`, `/api/search/suggest` | — | — |
+| **Cart** | Per-user cart lines (each priced in its product's currency; the cart has a currency only while every line shares one), all-or-nothing bundle adds, saved-for-later lines and wish lists (moving a sold-out product to the cart is refused with `409`; a lower price than when a product was saved alerts the shopper); ordered lines are removed once the order is placed, except for Buy Now orders, which never came from the cart | `/api/cart/{userId}` and item add/update/remove, `.../items/bulk`, `.../items/{productId}/save-for-later`, `.../saved/{productId}/move-to-cart`, `/api/wishlist/{userId}` | `cart.item-added`, `wishlist.price-dropped` | `orders.created`, `products.price-dropped` |
+| **Recommendation** | Co-purchase graph, "also purchased", basket recommendations, picks inspired by recently viewed products | `/api/recommendations/also-purchased/{productId}`, `/api/recommendations/basket`, `/api/recommendations/for-you` | — | `orders.created` |
+| **Order** | Order creation with all-or-nothing stock reservation, pricing in the currency every line shares (coupon discount, delivery fee, gift wrap and tax), delivery speeds with estimated delivery dates, coupons, status transitions, cancellation (releases stock until the order ships), returns within 30 days of delivery | `/api/orders`, `/api/orders/quote`, `/api/orders/shipping-policy`, `/api/orders/{id}/status`, `/api/orders/{id}/cancel`, `/api/orders/{id}/return`, `/api/orders/{id}/return/complete`, `/api/coupons` | `orders.created`, `orders.status-changed` | `payments.completed` |
 | **Payment** | Authorization and refunds through Stripe, or a simulated gateway when no provider is configured; payments are checked against the order, and captured payments are refunded when an order is cancelled or returned | `/api/payments`, `/api/payments/{id}/refund` | `payments.completed` | `orders.status-changed` |
 | **Billing** | Invoices derived from orders and payments, with discount, shipping and gift-wrap lines | `/api/billing/invoices` | — | `orders.created`, `payments.completed` |
 | **Fulfillment** | Shipments and their stage transitions; only paid, non-cancelled orders advance | `/api/fulfillment/shipments`, `.../advance` | — | `orders.created`, `orders.status-changed` |
 | **Inventory** | Stock levels, adjustments, replenishment, demand forecasting, reorder suggestions; a sale is reversed when its order is cancelled before shipping or returned | `/api/inventory`, `.../adjust`, `.../replenish`, `.../forecast`, `/api/inventory/reorder-suggestions` | `inventory.adjusted`, `inventory.low`, `inventory.replenishment-ordered` | `orders.created`, `orders.status-changed` |
 | **SupplyChain** | End-to-end traceability of orders (including return stages) and replenishments | `/api/supplychain/traces`, `/api/supplychain/stages` | `supplychain.event-recorded` | `orders.created`, `orders.status-changed`, `inventory.replenishment-ordered` |
 | **Media** | Uploads, sandboxed storage, background transcoding into renditions | `/api/media`, `/api/media/{id}/renditions/{rendition}` | `media.uploaded`, `media.transcoded` | `media.uploaded` |
-| **Notification** | Per-user notification inbox fed by domain events, delivered over email/SMS/webhooks | `/api/notifications`, `.../read`, `.../read-all` | — | `orders.created`, `orders.status-changed`, `payments.completed`, `supplychain.event-recorded`, `inventory.low`, `inventory.replenishment-ordered`, `media.transcoded`, `products.back-in-stock` |
+| **Notification** | Per-user notification inbox fed by domain events, delivered over email/SMS/webhooks | `/api/notifications`, `.../read`, `.../read-all` | — | `orders.created`, `orders.status-changed`, `payments.completed`, `supplychain.event-recorded`, `inventory.low`, `inventory.replenishment-ordered`, `media.transcoded`, `products.back-in-stock`, `wishlist.price-dropped` |
 
 Legacy cart and saved-for-later lines without a currency are backfilled from Catalog on cart reads,
 without changing their stored prices. This assumes the product's currency has not changed since the
@@ -194,6 +194,8 @@ flowchart LR
     SC -->|supplychain.event-recorded| NOTIF
 
     CAT[Catalog] -->|products.back-in-stock| NOTIF
+    CAT -->|products.price-dropped| CART
+    CART -->|wishlist.price-dropped| NOTIF
 
     MEDIA[Media] -->|media.uploaded| MEDIA
     MEDIA -->|media.transcoded| NOTIF
@@ -206,6 +208,20 @@ published as integration points for future consumers and analytics; nothing subs
 today. `products.back-in-stock` is published once per stock-alert subscriber when a product's stock
 rises from zero (a product update or a stock release, including a completed return); the alert is
 then removed, and Notification turns the event into a "back in stock" notification for that user.
+
+`products.price-dropped` is published when a product update lowers its price in the same currency
+(a rise or a change of currency is not announced). Cart treats it only as a trigger: it reads the
+product from Catalog again and skips the event if that price or currency is no longer current, so a
+late or redelivered event does not advertise a price the shopper can no longer get. If Catalog
+cannot be reached, the alert is sent with the event's price rather than lost, because consumers do
+not retry. Wish-list entries retain the currency of the saved price. Price-drop comparisons and
+alerts require that saved currency to match the current currency; legacy entries with unknown
+saved currencies are skipped rather than inferred from Catalog. For every wish list holding the
+product at a higher saved price in the same currency, Cart
+publishes one `wishlist.price-dropped` event whose id is derived from the drop event and the user.
+Notification uses that id as the notification id and only delivers a notification it has just
+created, so a redelivered alert reaches the shopper once. The notification is titled "Price drop",
+goes out on the email channel, and links to the product in the portal's inbox.
 
 ## 6. Key flows
 
@@ -497,5 +513,8 @@ the published demo run without any external accounts.
 | One server-side pricing implementation for quotes and orders | The total shown at checkout is the total charged, and the coupon is re-validated when the order is placed | Delivery and gift-wrap fees are constants and only the free-shipping threshold is configurable. Fees, the threshold and coupon amounts are plain numbers in the order's currency with no conversion, so lines priced in different currencies cannot be ordered together |
 | Verified Purchase re-checked in the background | A review is accepted even while the order service is down | The badge appears only after a later check (every 30 seconds per catalog replica) reaches the order service; until then the review shows as unverified |
 | Personas picked in the portal instead of sign-in | Anyone can explore every role of the demo without creating accounts | There is no server-side authentication or authorization: services trust the user ids in requests, so for example `GET /api/products/{id}/reviews?userId=` tells anyone whether that user voted a review helpful. Production needs an identity provider and per-endpoint authorization |
-| Recently viewed products kept in the browser | No storage or request per product view | The history does not follow a shopper to another browser or device |
+| Recently viewed products kept in the browser | No storage or request per product view | The history does not follow a shopper to another browser or device. *Inspired by your browsing history* sends the viewed ids (up to 10) with each request, so the server keeps no profile either |
+| Comparison list and theme choice kept in the browser | Comparing and switching themes need no server state | Neither follows a shopper to another device; the comparison list stores only ids, names and image URLs, and the comparison page reads current prices and stock from Catalog |
+| Search facets counted per request, each ignoring its own filter | A shopper sees what picking another category or rating would return, not only the value already chosen | Each facet filters the catalog snapshot again, which is fine at demo scale; a large catalog needs a search engine that computes facets natively |
+| Bundle adds are all-or-nothing | *Frequently bought together* never leaves a half-added bundle in the cart | One sold-out product refuses the whole request (`409`), so the portal leaves sold-out products out of the bundle before asking |
 | Demand history counts net sales | Orders cancelled before shipping and returned orders are reversed, so forecasts and reorder suggestions follow what customers kept | A product with many returns looks less in demand than its order volume suggests |

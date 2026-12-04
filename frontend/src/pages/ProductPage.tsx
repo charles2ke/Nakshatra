@@ -4,20 +4,22 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   getProduct, getAlsoPurchased, addToCart, getReviews, createReview, voteReviewHelpful,
   getQuestions, askQuestion, answerQuestion, getStockAlert, subscribeStockAlert, unsubscribeStockAlert,
-  addToWishList, errorMessage,
+  addToWishList, errorMessage, MAX_QUANTITY,
 } from '../api/client';
 import type { Product, ProductQuestion, Review } from '../api/client';
 import RecommendationStrip from '../components/RecommendationStrip';
+import FrequentlyBoughtTogether from '../components/FrequentlyBoughtTogether';
+import CompareToggle from '../components/CompareToggle';
 import PriceTag from '../components/PriceTag';
 import StarRating from '../components/StarRating';
 import StockNotice from '../components/StockNotice';
 import { usePersona } from '../context/PersonaContext';
 import { useBadges } from '../context/BadgeContext';
+import { useMiniCart } from '../context/miniCart';
 import { useLocale } from '../i18n/LocaleContext';
 import { useToast } from '../hooks/useToast';
 import { recordRecentlyViewed } from '../hooks/useRecentlyViewed';
 
-const MAX_QUANTITY = 10;
 const STAR_LEVELS = [5, 4, 3, 2, 1];
 type ReviewSort = 'recent' | 'helpful' | 'highest' | 'lowest';
 
@@ -32,6 +34,7 @@ function ProductDetail({ productId }: { productId: string }) {
   const userId = currentUser?.id;
   const { t, formatDate, formatNumber } = useLocale();
   const { syncCart } = useBadges();
+  const { showAddedToCart } = useMiniCart();
   const navigate = useNavigate();
   const { toast, showToast } = useToast();
   const [product, setProduct] = useState<Product | null>(null);
@@ -118,7 +121,7 @@ function ProductDetail({ productId }: { productId: string }) {
     try {
       const res = await addToCart(currentUser.id, product.id, quantity);
       syncCart(res.cart);
-      showToast(t('product.addedToCart'));
+      showAddedToCart(res.cart, [product.id]);
     } catch { showToast(t('product.addFailed')); }
   }
 
@@ -258,6 +261,7 @@ function ProductDetail({ productId }: { productId: string }) {
               {wishListState === 'added' ? t('product.inWishList') : t('product.addToWishList')}
             </button>
             {wishListState === 'added' && <Link to="/wishlist" data-testid="product-view-wishlist">{t('product.viewWishList')}</Link>}
+            <CompareToggle product={product} />
             {outOfStock && currentUser && (
               <div className="stock-alert" data-testid="stock-alert">
                 {subscribed ? (
@@ -280,6 +284,7 @@ function ProductDetail({ productId }: { productId: string }) {
       <div className="toast-region" role="status" aria-live="polite">
         {toast && <div className="toast" data-testid="product-toast">{toast}</div>}
       </div>
+      <FrequentlyBoughtTogether product={product} recommendations={recs} onError={showToast} />
       <RecommendationStrip products={recs} />
 
       <section data-testid="reviews-section" id="reviews-section">

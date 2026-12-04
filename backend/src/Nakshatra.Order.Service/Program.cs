@@ -61,6 +61,13 @@ app.MapPost("/api/orders/quote", async (
     });
 });
 
+// Lets the portal show progress towards free shipping from the cart, before there is a quote.
+app.MapGet("/api/orders/shipping-policy", (OrderPricing pricing) => Results.Ok(new
+{
+    pricing.FreeShippingThreshold,
+    OrderPricing.StandardShippingFee
+}));
+
 // Orders are persisted in MongoDB and streamed to Kafka for fulfillment, billing and analytics.
 app.MapPost("/api/orders", async (
     CreateOrderRequest request,

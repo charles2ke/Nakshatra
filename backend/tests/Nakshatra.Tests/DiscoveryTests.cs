@@ -729,6 +729,64 @@ public class DiscoveryTests
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
+    [Fact]
+    public async Task Search_facets_count_what_each_refinement_would_return_given_the_other_filters()
+    {
+        using var search = SearchServiceOver(
+            new Product { Id = "desk", Name = "Desk lamp", Category = "Home", Price = 10, AverageRating = 4.5, Stock = 3 },
+            new Product { Id = "floor", Name = "Floor lamp", Category = "home", Price = 30, ListPrice = 40, AverageRating = 3.2, Stock = 0 },
+            new Product { Id = "bulb", Name = "Lamp bulb", Category = "Electronics", Price = 5, ListPrice = 8, AverageRating = 3.5, Stock = 9 },
+            new Product { Id = "torch", Name = "Lamp torch", Category = "Outdoor", Price = 7, AverageRating = 1.5, Stock = 2 },
+            new Product { Id = "kettle", Name = "Kettle", Category = "Home", Price = 20, AverageRating = 4.9, Stock = 1 });
+        using var client = search.CreateClient();
+
+        var result = await client.GetFromJsonAsync<JsonElement>("/api/search?q=lamp&category=home&minRating=3");
+
+        var facets = result.GetProperty("facets");
+        Assert.Equal(2, result.GetProperty("total").GetInt32());
+        Assert.Equal("Home:2,Electronics:1", FacetCounts(facets.GetProperty("categories")));
+        Assert.Equal("4:1,3:2,2:2,1:2", FacetCounts(facets.GetProperty("ratings")));
+        Assert.Equal(1, facets.GetProperty("inStock").GetInt32());
+        Assert.Equal(1, facets.GetProperty("deals").GetInt32());
+    }
+
+    [Fact]
+    public async Task Catalog_announces_price_drops_but_not_rises_or_currency_changes()
+    {
+        var events = new CapturingPublisher();
+        using var catalog = TestHosts.Create<CatalogService>(services =>
+        {
+            NoOrderService(services);
+            services.AddSingleton<IEventPublisher>(events);
+        });
+        using var client = catalog.CreateClient();
+        var product = await CreateProductAsync(client, stock: 4);
+
+        foreach (var (price, currency) in new[] { (25m, "USD"), (30m, "USD"), (20m, "USD"), (15m, "EUR") })
+        {
+            product.Price = price;
+            product.Currency = currency;
+            (await client.PutAsJsonAsync($"/api/products/{product.Id}", product, ServiceDefaults.JsonOptions)).EnsureSuccessStatusCode();
+        }
+        product.Price = 12m;
+        (await client.PostAsJsonAsync("/api/products", product, ServiceDefaults.JsonOptions)).EnsureSuccessStatusCode();
+
+        var drops = events.Events.Where(e => e.Topic == Topics.ProductsPriceDropped).ToList();
+        Assert.Equal(
+            new[] { (30m, 20m, "USD"), (15m, 12m, "EUR") },
+            drops.Select(e => (e.Payload.GetProperty("previousPrice").GetDecimal(), e.Payload.GetProperty("price").GetDecimal(), e.Payload.GetProperty("currency").GetString()!)));
+        Assert.All(drops, e =>
+        {
+            Assert.Equal(product.Id, e.Key);
+            Assert.Equal(product.Id, e.Payload.GetProperty("productId").GetString());
+            Assert.Equal(product.Name, e.Payload.GetProperty("productName").GetString());
+        });
+        Assert.NotEqual(drops[0].Payload.GetProperty("eventId").GetString(), drops[1].Payload.GetProperty("eventId").GetString());
+    }
+
+    private static string FacetCounts(JsonElement values)
+        => string.Join(',', values.EnumerateArray().Select(v => $"{v.GetProperty("value")}:{v.GetProperty("count")}"));
+
     // Verified-purchase lookups find no orders instead of calling a real order service.
     private static void NoOrderService(IServiceCollection services)
         => services.Route<OrderClient>(() => new StubHttpMessageHandler(HttpStatusCode.OK, "[]"));

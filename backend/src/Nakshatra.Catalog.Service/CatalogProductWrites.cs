@@ -8,7 +8,8 @@ using Nakshatra.Shared.Storage;
 
 namespace Nakshatra.Catalog.Service;
 
-public sealed record ProductWriteResult(Product? Product, bool Conflict = false, int PreviousStock = int.MaxValue);
+public sealed record ProductWriteResult(
+    Product? Product, bool Conflict = false, int PreviousStock = int.MaxValue, decimal? PreviousPrice = null, string? PreviousCurrency = null);
 
 public sealed class CatalogProductWrites(IDocumentRepository<Product> products, ICacheService cache, IServiceProvider services)
 {
@@ -62,7 +63,8 @@ public sealed class CatalogProductWrites(IDocumentRepository<Product> products, 
                     if (previous.BackInStockVersion == 0) version |= f.Exists(p => p.BackInStockVersion, false);
                     var stockMatches = f.Eq(p => p.Stock, previous.Stock);
                     if (previous.Stock == 0) stockMatches |= f.Exists(p => p.Stock, false);
-                    var filter = f.Eq(p => p.Id, id) & stockMatches & version;
+                    var filter = f.Eq(p => p.Id, id) & stockMatches & version
+                        & f.Eq(p => p.Price, previous.Price) & f.Eq(p => p.Currency, previous.Currency);
                     if (key is not null) filter &= f.Exists($"StockReleaseOperations.{key}", false);
                     var updates = new List<UpdateDefinition<Product>> { Builders<Product>.Update.Set(p => p.Stock, stock) };
                     if (incoming is not null)
@@ -87,7 +89,7 @@ public sealed class CatalogProductWrites(IDocumentRepository<Product> products, 
                 }
                 await cache.RemoveAsync("product:all", ct);
                 await cache.RemoveAsync($"product:{id}", ct);
-                return new(saved, false, previous.Stock);
+                return new(saved, false, previous.Stock, previous.Price, previous.Currency);
             }
         }
         finally { if (database is null) MemoryLock.Release(); }

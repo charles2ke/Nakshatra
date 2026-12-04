@@ -1,9 +1,12 @@
-import { Outlet, NavLink } from 'react-router-dom';
+import { Outlet, NavLink, useLocation } from 'react-router-dom';
 import type { MouseEvent } from 'react';
 import { usePersona } from '../context/PersonaContext';
 import { useBadges } from '../context/BadgeContext';
+import { useCompare } from '../context/compare';
 import PersonaSwitcher from './PersonaSwitcher';
 import LanguageSwitcher from './LanguageSwitcher';
+import ThemeToggle from './ThemeToggle';
+import CompareTray from './CompareTray';
 import { useLocale } from '../i18n/LocaleContext';
 import type { Persona } from '../api/client';
 
@@ -30,6 +33,9 @@ export default function Layout() {
   const { t, formatNumber } = useLocale();
   const { cartCount, unreadCount } = useBadges();
   const counts: Record<string, number> = { cart: cartCount, notifications: unreadCount };
+  const { items: compareItems } = useCompare();
+  const { pathname } = useLocation();
+  const showCompareTray = compareItems.length > 0 && pathname !== '/compare';
 
   const visibleNav = NAV.filter(n => currentUser && n.allow.includes(currentUser.persona));
   const focusMainContent = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -39,7 +45,7 @@ export default function Layout() {
   };
 
   return (
-    <div className="app-shell">
+    <div className={showCompareTray ? 'app-shell has-compare-tray' : 'app-shell'}>
       <a className="skip-link" href="#main-content" data-testid="skip-link" onClick={focusMainContent}>{t('a11y.skipToContent')}</a>
       <header className="app-header" data-testid="app-header">
         <div className="header-brand">🌟 {t('brand')}</div>
@@ -69,12 +75,16 @@ export default function Layout() {
             );
           })}
         </nav>
-        <LanguageSwitcher />
+        <div className="header-prefs">
+          <LanguageSwitcher />
+          <ThemeToggle />
+        </div>
         <PersonaSwitcher />
       </header>
       <main className="app-main" id="main-content" tabIndex={-1}>
         <Outlet />
       </main>
+      {showCompareTray && <CompareTray />}
     </div>
   );
 }

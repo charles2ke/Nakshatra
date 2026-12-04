@@ -1,12 +1,16 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using System.Linq.Expressions;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using MongoDB.Bson;
 using MongoDB.Bson.Serialization;
 using MongoDB.Driver;
+using Nakshatra.Cart.Service;
 using Nakshatra.Shared;
 using Nakshatra.Shared.Caching;
 using Nakshatra.Shared.Http;
@@ -15,6 +19,7 @@ using Nakshatra.Shared.Models;
 using Nakshatra.Shared.Storage;
 using CartEntity = Nakshatra.Shared.Models.Cart;
 using CartService = Nakshatra.Cart.Service.ServiceMarker;
+using CatalogService = Nakshatra.Catalog.Service.ServiceMarker;
 using OrderEntity = Nakshatra.Shared.Models.Order;
 
 namespace Nakshatra.Tests;
@@ -67,6 +72,8 @@ public class CartAndWishListTests
 
         await client.PostAsJsonAsync($"{wishList}/items", new { productId = kettle.Id });
         var addedTwice = await client.PostAsJsonAsync($"{wishList}/items", new { productId = kettle.Id });
+        var stored = await cartService.Services.GetRequiredService<IDocumentRepository<WishList>>().GetAsync(userId);
+        Assert.Equal("USD", Assert.Single(stored!.Items).CurrencyWhenAdded);
         var unknown = await client.PostAsJsonAsync($"{wishList}/items", new { productId = "p-missing" });
         kettle.Price = 45m;
         var view = await client.GetFromJsonAsync<JsonElement>(wishList);
@@ -86,6 +93,41 @@ public class CartAndWishListTests
         Assert.Equal(0, result.GetProperty("wishList").GetProperty("items").GetArrayLength());
         var line = Assert.Single(result.GetProperty("cart").GetProperty("items").EnumerateArray());
         Assert.Equal(45m, line.GetProperty("price").GetDecimal());
+    }
+
+    [Theory]
+    [InlineData("USD", true)]
+    [InlineData("usd", true)]
+    [InlineData("INR", false)]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData(" ", false)]
+    public async Task Wish_list_price_drops_require_a_known_matching_saved_currency(string? savedCurrency, bool expectedDrop)
+    {
+        var product = new Product { Id = $"p-{Guid.NewGuid():N}", Name = "Kettle", Price = 90m, Currency = "USD" };
+        var document = new WishListItem
+        {
+            ProductId = product.Id, PriceWhenAdded = 5000m, CurrencyWhenAdded = savedCurrency
+        }.ToBsonDocument();
+        if (savedCurrency is null) document.Remove("CurrencyWhenAdded");
+        var item = BsonSerializer.Deserialize<WishListItem>(document);
+        Assert.Equal(savedCurrency, item.CurrencyWhenAdded);
+        var list = new WishList { Id = $"user-{Guid.NewGuid():N}", Items = { item } };
+        var repository = new InMemoryDocumentRepository<WishList>($"wishlists-{Guid.NewGuid():N}");
+        await repository.UpsertAsync(list);
+        await ShoppingState.ChangeWishListAsync(repository, list.Id, false, current =>
+        {
+            current.Items[0].Name = product.Name;
+            return StateChange.Changed;
+        }, CancellationToken.None);
+        list = (await repository.GetAsync(list.Id))!;
+        Assert.Equal(savedCurrency, Assert.Single(list.Items).CurrencyWhenAdded);
+        var catalog = CatalogClientOver(new FakeCatalog(product));
+
+        var view = await CartLines.ToViewAsync(list, catalog, CancellationToken.None);
+
+        Assert.Equal(expectedDrop, Assert.Single(view.Items).PriceDropped);
+        Assert.Equal(savedCurrency, item.CurrencyWhenAdded);
     }
 
     [Fact]
@@ -242,6 +284,195 @@ public class CartAndWishListTests
         });
 
         Assert.Equal("p-in-cart", Assert.Single((await carts.GetAsync(userId))!.Items).ProductId);
+    }
+
+    [Fact]
+    public async Task Bulk_add_puts_a_whole_bundle_in_the_cart_in_one_change()
+    {
+        var userId = $"user-{Guid.NewGuid():N}";
+        var events = new CapturingPublisher();
+        var catalog = new FakeCatalog(
+            new Product { Id = "p-tea", Name = "Tea", Price = 6m, Currency = "INR", Stock = 5 },
+            new Product { Id = "p-cup", Name = "Cup", Price = 9m, Currency = "INR", Stock = 2 });
+        using var cartService = CartServiceOver(catalog, events);
+        using var client = cartService.CreateClient();
+        await cartService.Services.GetRequiredService<IDocumentRepository<CartEntity>>().UpsertAsync(new CartEntity
+        {
+            Id = userId,
+            UserId = userId,
+            Items = { new CartItem { ProductId = "p-tea", Name = "Tea", Price = 5m, Currency = "INR", Quantity = 1 } }
+        });
+
+        var response = await BulkAddAsync(client, userId, ("p-tea", 1), ("p-cup", 2));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var cart = await response.Content.ReadFromJsonAsync<CartEntity>(ServiceDefaults.JsonOptions);
+        Assert.Equal(new[] { ("p-tea", 2, 6m), ("p-cup", 2, 9m) }, cart!.Items.Select(i => (i.ProductId, i.Quantity, i.Price)));
+        Assert.Equal(
+            new[] { ("p-tea", 1), ("p-cup", 2) },
+            events.Events.Where(e => e.Topic == Topics.CartItemAdded && e.Key == userId)
+                .Select(e => (e.Payload.GetProperty("productId").GetString()!, e.Payload.GetProperty("Quantity").GetInt32())));
+    }
+
+    public static TheoryData<string> InvalidBundles => new()
+    {
+        "{}",
+        """{"items":[]}""",
+        """{"items":[null]}""",
+        """{"items":[{"productId":" ","quantity":1}]}""",
+        """{"items":[{"productId":"p-tea","quantity":0}]}""",
+        """{"items":[{"productId":"p-tea","quantity":1},{"productId":"p-tea","quantity":2}]}""",
+        JsonSerializer.Serialize(new { items = Enumerable.Range(0, 11).Select(i => new { productId = $"p-{i}", quantity = 1 }) })
+    };
+
+    [Theory]
+    [MemberData(nameof(InvalidBundles))]
+    public async Task Bulk_add_rejects_empty_oversized_repeated_or_invalid_bundles(string body)
+    {
+        var userId = $"user-{Guid.NewGuid():N}";
+        using var cartService = CartServiceOver(new FakeCatalog(new Product { Id = "p-tea", Name = "Tea", Price = 6m, Stock = 5 }));
+        using var client = cartService.CreateClient();
+
+        var response = await client.PostAsync($"/api/cart/{userId}/items/bulk", new StringContent(body, Encoding.UTF8, "application/json"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Null(await cartService.Services.GetRequiredService<IDocumentRepository<CartEntity>>().GetAsync(userId));
+    }
+
+    [Fact]
+    public async Task Bulk_add_changes_nothing_unless_every_product_can_be_added()
+    {
+        var userId = $"user-{Guid.NewGuid():N}";
+        var catalog = new FakeCatalog(
+            new Product { Id = "p-tea", Name = "Tea", Price = 6m, Stock = 5 },
+            new Product { Id = "p-urn", Name = "Urn", Price = 60m, Stock = 0 });
+        using var cartService = CartServiceOver(catalog);
+        using var client = cartService.CreateClient();
+
+        var soldOut = await BulkAddAsync(client, userId, ("p-tea", 1), ("p-urn", 1));
+        var unknown = await BulkAddAsync(client, userId, ("p-tea", 1), ("p-gone", 1));
+        catalog.Down = true;
+        var unreachable = await BulkAddAsync(client, userId, ("p-tea", 1));
+
+        Assert.Equal(HttpStatusCode.Conflict, soldOut.StatusCode);
+        Assert.Equal("p-urn", (await soldOut.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("productId").GetString());
+        Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
+        Assert.Equal("p-gone", (await unknown.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("productId").GetString());
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, unreachable.StatusCode);
+        Assert.Null(await cartService.Services.GetRequiredService<IDocumentRepository<CartEntity>>().GetAsync(userId));
+    }
+
+    [Fact]
+    public Task Price_alerts_go_to_shoppers_who_saved_at_a_higher_price_once_per_drop_and_only_while_current()
+        => ExercisePriceAlertsAsync(new InMemoryDocumentRepository<WishList>($"wishlists-{Guid.NewGuid():N}"));
+
+    [DiscoveryTests.MongoFact]
+    public async Task Mongo_price_alerts_find_every_wish_list_holding_the_product()
+    {
+        var client = new MongoClient(Environment.GetEnvironmentVariable("NAKSHATRA_TEST_MONGO"));
+        var name = $"nakshatra_price_alerts_{Guid.NewGuid():N}";
+        try
+        {
+            await ExercisePriceAlertsAsync(new MongoDocumentRepository<WishList>(client.GetDatabase(name), "wishlists"));
+        }
+        finally { await client.DropDatabaseAsync(name); }
+    }
+
+    private static async Task ExercisePriceAlertsAsync(IDocumentRepository<WishList> wishLists)
+    {
+        var rug = new Product { Id = "p-rug", Name = "Wool rug", Price = 40m, Currency = "INR", Stock = 2 };
+        var catalog = new FakeCatalog(rug);
+        var events = new CapturingPublisher();
+        foreach (var (userId, productId, priceWhenAdded, currencyWhenAdded) in new[]
+                 { ("saved-high", "p-rug", 50m, "inr"), ("saved-low", "p-rug", 35m, "INR"),
+                   ("saved-same", "p-rug", 40m, "INR"), ("other", "p-vase", 90m, "INR"),
+                   ("currency-changed", "p-rug", 5000m, "USD"), ("legacy", "p-rug", 5000m, (string?)null),
+                   ("empty-currency", "p-rug", 5000m, ""), ("blank-currency", "p-rug", 5000m, " ") })
+        {
+            await wishLists.UpsertAsync(new WishList
+            {
+                Id = userId,
+                UserId = userId,
+                Items =
+                {
+                    new WishListItem { ProductId = $"p-lamp-{userId}", Name = "Lamp", PriceWhenAdded = 10m },
+                    new WishListItem { ProductId = productId, Name = productId, PriceWhenAdded = priceWhenAdded, CurrencyWhenAdded = currencyWhenAdded }
+                }
+            });
+        }
+        var drop = new ProductPriceDrop("drop-1", "p-rug", "Rug", 50m, 40m, "INR");
+        Task<int> AlertAsync(ProductPriceDrop d) => WishListPriceAlerts.PublishAsync(d, wishLists, CatalogClientOver(catalog), events, CancellationToken.None);
+
+        var delivered = await AlertAsync(drop);
+        var redelivered = await AlertAsync(drop);
+        var otherCurrency = await AlertAsync(drop with { EventId = "drop-2", Currency = "USD" });
+        rug.Price = 38m;
+        var superseded = await AlertAsync(drop);
+        var deleted = await AlertAsync(drop with { ProductId = "p-gone" });
+        catalog.Down = true;
+        var unverified = await AlertAsync(drop with { EventId = "drop-3", Price = 30m });
+
+        Assert.Equal((1, 1, 0, 0, 0, 3), (delivered, redelivered, otherCurrency, superseded, deleted, unverified));
+        var alerts = events.Events;
+        Assert.All(alerts, alert => Assert.Equal(Topics.WishListPriceDropped, alert.Topic));
+        Assert.Equal(new[] { "saved-high", "saved-high" }, alerts.Take(2).Select(alert => alert.Key));
+        Assert.Equal(WishListPriceAlerts.AlertId("drop-1", "saved-high"), alerts[0].Payload.GetProperty("eventId").GetString());
+        Assert.Equal(alerts[0].Payload.GetRawText(), alerts[1].Payload.GetRawText());
+        Assert.Equal(
+            ("saved-high", "p-rug", "Wool rug", 40m, 50m, "INR"),
+            (alerts[0].Payload.GetProperty("userId").GetString(), alerts[0].Payload.GetProperty("productId").GetString(),
+                alerts[0].Payload.GetProperty("productName").GetString(), alerts[0].Payload.GetProperty("price").GetDecimal(),
+                alerts[0].Payload.GetProperty("priceWhenAdded").GetDecimal(), alerts[0].Payload.GetProperty("currency").GetString()));
+        Assert.Equal(new[] { "saved-high", "saved-low", "saved-same" }, alerts.Skip(2).Select(alert => alert.Key).Order());
+        Assert.All(alerts.Skip(2), alert => Assert.Equal("Rug", alert.Payload.GetProperty("productName").GetString()));
+    }
+
+    [Fact]
+    public async Task A_catalog_price_cut_alerts_each_shopper_who_saved_the_product_at_a_higher_price()
+    {
+        var events = new CapturingPublisher();
+        using var catalog = TestHosts.Create<CatalogService>(services =>
+            services.Route<OrderClient>(() => new StubHttpMessageHandler(HttpStatusCode.OK, "[]")));
+        using var catalogClient = catalog.CreateClient();
+        using var cartService = TestHosts.Create<CartService>(services =>
+        {
+            services.AddSingleton<ICacheService, PassThroughCache>();
+            services.AddSingleton<IEventPublisher>(events);
+            services.Route<CatalogClient>(() => catalog.Server.CreateHandler());
+        });
+        using var client = cartService.CreateClient();
+        var created = await catalogClient.PostAsJsonAsync("/api/products", new Product
+        {
+            Name = "Brass lamp",
+            Price = 80m,
+            Currency = "INR",
+            Stock = 5,
+            VendorId = SeedData.VendorAuroraId
+        }, ServiceDefaults.JsonOptions);
+        var lamp = (await created.Content.ReadFromJsonAsync<Product>(ServiceDefaults.JsonOptions))!;
+        var early = $"user-{Guid.NewGuid():N}";
+        var late = $"user-{Guid.NewGuid():N}";
+        async Task SaveAsync(string userId)
+            => (await client.PostAsJsonAsync($"/api/wishlist/{userId}/items", new { productId = lamp.Id })).EnsureSuccessStatusCode();
+        async Task RepriceAsync(decimal price)
+        {
+            lamp.Price = price;
+            (await catalogClient.PutAsJsonAsync($"/api/products/{lamp.Id}", lamp, ServiceDefaults.JsonOptions)).EnsureSuccessStatusCode();
+        }
+
+        await SaveAsync(early);
+        await RepriceAsync(60m);
+        await SaveAsync(late);
+        await RepriceAsync(70m);
+        await RepriceAsync(50m);
+
+        Assert.Equal(
+            new[] { (early, 60m, 80m), (early, 50m, 80m), (late, 50m, 60m) },
+            events.Events
+                .Where(e => e.Topic == Topics.WishListPriceDropped)
+                .Select(e => (e.Key, e.Payload.GetProperty("price").GetDecimal(), e.Payload.GetProperty("priceWhenAdded").GetDecimal()))
+                .OrderByDescending(alert => alert.Item2)
+                .ThenByDescending(alert => alert.Item3));
     }
 
     [Fact]
@@ -402,12 +633,20 @@ public class CartAndWishListTests
         }
     }
 
-    private static WebApplicationFactory<CartService> CartServiceOver(FakeCatalog catalog)
+    private static WebApplicationFactory<CartService> CartServiceOver(FakeCatalog catalog, IEventPublisher? events = null)
         => TestHosts.Create<CartService>(services =>
         {
             services.AddSingleton<ICacheService, PassThroughCache>();
             services.Route<CatalogClient>(() => new LambdaHttpMessageHandler(catalog.Respond));
+            if (events is not null) services.AddSingleton(events);
         });
+
+    private static CatalogClient CatalogClientOver(FakeCatalog catalog)
+        => new(new HttpClient(new LambdaHttpMessageHandler(catalog.Respond)), new PassThroughCache(),
+            new ConfigurationBuilder().Build(), NullLogger<CatalogClient>.Instance);
+
+    private static Task<HttpResponseMessage> BulkAddAsync(HttpClient client, string userId, params (string ProductId, int Quantity)[] lines)
+        => client.PostAsJsonAsync($"/api/cart/{userId}/items/bulk", new { items = lines.Select(l => new { productId = l.ProductId, quantity = l.Quantity }) });
 
     /// <summary>A catalog whose products and availability the test can change between calls.</summary>
     private sealed class FakeCatalog(params Product[] products)

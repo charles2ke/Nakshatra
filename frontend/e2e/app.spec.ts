@@ -33,6 +33,9 @@ test('add to cart shows recommendations', async ({ page }) => {
   await page.waitForSelector('[data-testid^="add-to-cart-"]');
   await page.click('[data-testid="add-to-cart-p1"]');
   await expect(page.locator('[data-testid="recommendation-strip"]')).toBeVisible();
+  // Adding opens the mini-cart; close it so the screenshot shows the recommendations.
+  await page.getByTestId('mini-cart-close').click();
+  await expect(page.getByTestId('mini-cart')).toBeHidden();
   await page.screenshot({ path: ss('add-to-cart-recs') });
 });
 
@@ -485,6 +488,8 @@ test('header shows cart and unread notification counts', async ({ page }) => {
   await expect(page.locator('[data-testid="nav-cart"]')).toHaveAccessibleDescription('Items in cart: 1');
   await page.click('[data-testid="add-to-cart-p1"]');
   await expect(page.locator('[data-testid="nav-cart-badge"]')).toHaveText('2');
+  await page.getByTestId('mini-cart-close').click();
+  await expect(page.getByTestId('mini-cart')).toBeHidden();
   await page.screenshot({ path: ss('header-badges') });
 });
 

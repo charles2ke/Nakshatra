@@ -10,6 +10,7 @@ builder.Services.AddNakshatraInfrastructure(builder.Configuration);
 builder.Services.AddHttpClient<CatalogClient>();
 builder.Services.AddHttpClient<RecommendationClient>();
 builder.Services.AddHostedService<OrderStreamConsumer>();
+builder.Services.AddHostedService<WishListPriceDropConsumer>();
 
 var app = builder.Build();
 app.UseNakshatraDefaults("cart-service");
@@ -50,6 +51,65 @@ app.MapPost("/api/cart/{userId}/items", async (
         .ToList();
 
     return Results.Ok(new { cart, recommendations = alsoPurchased });
+});
+
+// "Frequently bought together": adds a bundle in one cart write, so either every product is added or none is.
+app.MapPost("/api/cart/{userId}/items/bulk", async (
+    string userId,
+    BulkAddCartItemsRequest request,
+    IDocumentRepository<Cart> repo,
+    CatalogClient catalog,
+    IEventPublisher publisher,
+    CancellationToken ct) =>
+{
+    var lines = request.Items ?? [];
+    if (lines.Count == 0 || lines.Count > BulkAddCartItemsRequest.MaxItems)
+    {
+        return Results.BadRequest(new { error = $"Add between 1 and {BulkAddCartItemsRequest.MaxItems} products at a time." });
+    }
+
+    if (lines.Any(line => line is null || string.IsNullOrWhiteSpace(line.ProductId) || line.Quantity <= 0))
+    {
+        return Results.BadRequest(new { error = "Every product needs an id and a quantity greater than zero." });
+    }
+
+    if (lines.Select(line => line.ProductId).Distinct().Count() != lines.Count)
+    {
+        return Results.BadRequest(new { error = "Each product can only be listed once." });
+    }
+
+    var lookups = await Task.WhenAll(lines.Select(line => catalog.LookupProductAsync(line.ProductId, ct)));
+    if (lookups.Any(lookup => lookup.Status == ProductLookupStatus.Unavailable))
+    {
+        return Results.Json(new { error = "The catalog could not be reached right now. Please try again." }, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+
+    var missing = Array.FindIndex(lookups, lookup => lookup.Product is null);
+    if (missing >= 0)
+    {
+        return Results.NotFound(new { error = $"Product '{lines[missing].ProductId}' was not found.", productId = lines[missing].ProductId });
+    }
+
+    var bundle = lines.Select((line, i) => (Product: lookups[i].Product!, line.Quantity)).ToList();
+    if (bundle.FirstOrDefault(line => line.Product.Stock <= 0).Product is { } soldOut)
+    {
+        return Results.Conflict(new { error = $"'{soldOut.Name}' is out of stock.", productId = soldOut.Id, available = 0 });
+    }
+
+    var (cart, _) = await ShoppingState.ChangeCartAsync(repo, userId, true, cart =>
+    {
+        foreach (var (product, quantity) in bundle)
+        {
+            CartLines.Add(cart.Items, product.Id, product.Name, product.Price, product.Currency, quantity);
+        }
+        return StateChange.Changed;
+    }, ct);
+    foreach (var (product, quantity) in bundle)
+    {
+        await publisher.PublishAsync(Topics.CartItemAdded, userId, new { userId, productId = product.Id, Quantity = quantity }, ct);
+    }
+
+    return Results.Ok(cart);
 });
 
 app.MapPut("/api/cart/{userId}/items/{productId}", async (
@@ -195,7 +255,7 @@ app.MapPost("/api/wishlist/{userId}/items", async (
     var list = await ShoppingState.ChangeWishListAsync(repo, userId, true, list =>
     {
         if (list.Items.Any(i => i.ProductId == product.Id)) return StateChange.Unchanged;
-        list.Items.Add(new WishListItem { ProductId = product.Id, Name = product.Name, PriceWhenAdded = product.Price, EntryId = Guid.NewGuid().ToString("N") });
+        list.Items.Add(new WishListItem { ProductId = product.Id, Name = product.Name, PriceWhenAdded = product.Price, CurrencyWhenAdded = product.Currency, EntryId = Guid.NewGuid().ToString("N") });
         return StateChange.Changed;
     }, ct);
 
@@ -278,5 +338,11 @@ app.MapPost("/api/wishlist/{userId}/items/{productId}/move-to-cart", async (
 app.Run();
 
 public record AddCartItemRequest(string ProductId, int Quantity);
+
+public record BulkAddCartItemsRequest(List<AddCartItemRequest>? Items)
+{
+    /// <summary>Keeps one request from fanning out into an unbounded number of catalog lookups.</summary>
+    public const int MaxItems = 10;
+}
 
 public partial class Program;

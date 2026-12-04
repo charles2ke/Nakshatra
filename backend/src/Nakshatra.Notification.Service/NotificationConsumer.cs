@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Nakshatra.Shared.Messaging;
 using Nakshatra.Shared.Storage;
@@ -83,6 +84,19 @@ public static class NotificationComposer
                 Topic = envelope.Topic,
                 Channel = NotificationChannel.Email
             },
+            // Every wish-list item is watched for a lower price than when it was saved. The id comes from the
+            // event, so a redelivered alert maps to the notification that already exists.
+            Topics.WishListPriceDropped => new Notification
+            {
+                Id = GetString(root, "eventId") is { Length: > 0 } eventId ? eventId : Guid.NewGuid().ToString("N"),
+                UserId = GetString(root, "userId"),
+                Title = "Price drop",
+                Body = $"{GetString(root, "productName")} from your wish list is now {GetMoney(root, "price")}, "
+                    + $"down from {GetMoney(root, "priceWhenAdded")}.",
+                Reference = GetString(root, "productId"),
+                Topic = envelope.Topic,
+                Channel = NotificationChannel.Email
+            },
             _ => null
         };
     }
@@ -113,6 +127,15 @@ public static class NotificationComposer
         => root.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.Number
             ? value.ToString()
             : "0";
+
+    /// <summary>An amount with the event's currency code, e.g. "15000.00 INR".</summary>
+    private static string GetMoney(JsonElement root, string property)
+    {
+        var amount = root.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out var number)
+            ? number
+            : 0m;
+        return $"{amount.ToString("0.00", CultureInfo.InvariantCulture)} {GetString(root, "currency")}".TrimEnd();
+    }
 }
 
 /// <summary>
@@ -130,7 +153,8 @@ public class NotificationConsumer : BackgroundService
         Topics.InventoryLow,
         Topics.InventoryReplenishmentOrdered,
         Topics.MediaTranscoded,
-        Topics.ProductsBackInStock
+        Topics.ProductsBackInStock,
+        Topics.WishListPriceDropped
     };
 
     private readonly IEventSubscriber _subscriber;
@@ -158,7 +182,12 @@ public class NotificationConsumer : BackgroundService
 
                     using var scope = _serviceProvider.CreateScope();
                     var repo = scope.ServiceProvider.GetRequiredService<IDocumentRepository<Notification>>();
-                    await repo.UpsertAsync(notification, ct);
+                    // Notifications with an event-derived id already exist when their event is redelivered;
+                    // the shopper was told once, so the delivery is not repeated.
+                    if (!await repo.TryCreateAsync(notification, ct))
+                    {
+                        return;
+                    }
 
                     await scope.ServiceProvider.GetRequiredService<INotificationDispatcher>().DispatchAsync(notification, ct);
                 }

@@ -17,18 +17,24 @@ import SetupUsersPage from './pages/setup/SetupUsersPage';
 import SetupCouponsPage from './pages/setup/SetupCouponsPage';
 import WishlistPage from './pages/WishlistPage';
 import AddressesPage from './pages/AddressesPage';
+import ComparePage from './pages/ComparePage';
 import ProtectedRoute from './components/ProtectedRoute';
+import MiniCartProvider from './components/MiniCartProvider';
+import CompareProvider from './components/CompareProvider';
 import { BadgeProvider } from './context/BadgeContext';
 
 export default function App() {
   return (
     <BrowserRouter basename={import.meta.env.BASE_URL}>
       <BadgeProvider>
+        <MiniCartProvider>
+        <CompareProvider>
         <Routes>
           <Route path="/" element={<Layout />}>
             <Route index element={<HomePage />} />
             <Route path="search" element={<SearchPage />} />
             <Route path="product/:id" element={<ProductPage />} />
+            <Route path="compare" element={<ComparePage />} />
             <Route path="cart" element={<ProtectedRoute allow={['Customer','Admin']}><CartPage /></ProtectedRoute>} />
             <Route path="checkout" element={<ProtectedRoute allow={['Customer','Admin']}><CheckoutPage /></ProtectedRoute>} />
             <Route path="wishlist" element={<ProtectedRoute allow={['Customer','Admin']}><WishlistPage /></ProtectedRoute>} />
@@ -45,6 +51,8 @@ export default function App() {
             <Route path="setup/coupons" element={<ProtectedRoute allow={['Admin']}><SetupCouponsPage /></ProtectedRoute>} />
           </Route>
         </Routes>
+        </CompareProvider>
+        </MiniCartProvider>
       </BadgeProvider>
     </BrowserRouter>
   );

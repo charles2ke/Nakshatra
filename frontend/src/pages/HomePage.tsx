@@ -3,24 +3,30 @@ import { Link } from 'react-router-dom';
 import { searchProducts, addToCart } from '../api/client';
 import type { Product, SearchResult } from '../api/client';
 import ProductCard from '../components/ProductCard';
+import QuickViewDialog from '../components/QuickViewDialog';
 import RecommendationStrip from '../components/RecommendationStrip';
 import SuggestInput from '../components/SuggestInput';
 import { usePersona } from '../context/PersonaContext';
 import { useBadges } from '../context/BadgeContext';
+import { useMiniCart } from '../context/miniCart';
 import { useLocale } from '../i18n/LocaleContext';
 import { useToast } from '../hooks/useToast';
 import { useRecentlyViewed } from '../hooks/useRecentlyViewed';
+import { useForYou } from '../hooks/useForYou';
 
 export default function HomePage() {
   const { currentUser } = usePersona();
   const { t } = useLocale();
   const { syncCart } = useBadges();
+  const { showAddedToCart } = useMiniCart();
   const [query, setQuery] = useState('');
   const [result, setResult] = useState<SearchResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [recs, setRecs] = useState<Product[]>([]);
   const [deals, setDeals] = useState<Product[]>([]);
   const recentlyViewed = useRecentlyViewed(currentUser?.id);
+  const forYou = useForYou(currentUser?.id);
+  const [quickView, setQuickView] = useState<Product | null>(null);
   const { toast, showToast } = useToast();
 
   async function doSearch(q: string) {
@@ -48,7 +54,7 @@ export default function HomePage() {
       const res = await addToCart(currentUser.id, p.id, 1);
       setRecs(res.recommendations ?? []);
       syncCart(res.cart);
-      showToast(t('home.addedToCart', { name: p.name }));
+      showAddedToCart(res.cart, [p.id]);
     } catch { showToast(t('home.addToCartFailed')); }
   }
 
@@ -84,12 +90,14 @@ export default function HomePage() {
       {!loading && (
         <div className="product-grid" data-testid="product-grid">
           {result?.items.map(p => (
-            <ProductCard key={p.id} product={p} onAddToCart={handleAddToCart} />
+            <ProductCard key={p.id} product={p} onAddToCart={handleAddToCart} onQuickView={setQuickView} showCompare />
           ))}
         </div>
       )}
       <RecommendationStrip products={recs} />
+      <RecommendationStrip products={forYou} titleKey="home.forYou" testId="for-you-strip" />
       <RecommendationStrip products={recentlyViewed} titleKey="home.recentlyViewed" testId="recently-viewed-strip" />
+      <QuickViewDialog product={quickView} onClose={() => setQuickView(null)} />
     </div>
   );
 }

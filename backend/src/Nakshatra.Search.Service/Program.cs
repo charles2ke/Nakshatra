@@ -40,12 +40,8 @@ app.MapGet("/api/search", async (
     var size = Math.Clamp(pageSize ?? 12, 1, 100);
 
     var products = await catalog.GetProductsAsync(ct);
-    var filtered = products.Where(p =>
-        Matches(p, q, category, minPrice, maxPrice)
-        && (minRating is null || p.AverageRating >= minRating)
-        && (inStock != true || p.Stock > 0)
-        && (deals != true || p.IsOnDeal()));
-    var matches = Sort(filtered, q, sortOrder).ToList();
+    var filters = new SearchFilters(q, category, minPrice, maxPrice, minRating, inStock == true, deals == true);
+    var matches = Sort(products.Where(p => Filter(p, filters)), q, sortOrder).ToList();
 
     return Results.Ok(new
     {
@@ -53,7 +49,8 @@ app.MapGet("/api/search", async (
         total = matches.Count,
         page = currentPage,
         pageSize = size,
-        sort = sortOrder
+        sort = sortOrder,
+        facets = Facets(products, filters)
     });
 });
 
@@ -77,6 +74,34 @@ app.MapGet("/api/search/suggest", async (string? q, CatalogClient catalog, Cance
 });
 
 app.Run();
+
+static bool Filter(Product p, SearchFilters f)
+    => Matches(p, f.Q, f.Category, f.MinPrice, f.MaxPrice)
+       && (f.MinRating is null || p.AverageRating >= f.MinRating)
+       && (!f.InStock || p.Stock > 0)
+       && (!f.Deals || p.IsOnDeal());
+
+// Each facet counts the products that match every other active filter, so a shopper sees what choosing
+// another value would return instead of only the value already chosen.
+static SearchFacets Facets(IReadOnlyList<Product> products, SearchFilters filters)
+{
+    List<Product> Matching(SearchFilters others) => products.Where(p => Filter(p, others)).ToList();
+
+    var categories = Matching(filters with { Category = null })
+        .Where(p => !string.IsNullOrWhiteSpace(p.Category))
+        .GroupBy(p => p.Category, StringComparer.OrdinalIgnoreCase)
+        .Select(g => new FacetValue<string>(g.Key, g.Count()))
+        .OrderByDescending(f => f.Count)
+        .ThenBy(f => f.Value, StringComparer.OrdinalIgnoreCase)
+        .ToList();
+    var rated = Matching(filters with { MinRating = null });
+
+    return new SearchFacets(
+        categories,
+        RatingFacets.Select(stars => new FacetValue<int>(stars, rated.Count(p => p.AverageRating >= stars))).ToList(),
+        Matching(filters with { InStock = false }).Count(p => p.Stock > 0),
+        Matching(filters with { Deals = false }).Count(p => p.IsOnDeal()));
+}
 
 static IEnumerable<Product> Sort(IEnumerable<Product> products, string? q, string sortOrder) => sortOrder switch
 {
@@ -145,4 +170,14 @@ static int Score(Product product, string? q)
 public partial class Program
 {
     private static readonly string[] SortOrders = ["relevance", "price-asc", "price-desc", "rating", "newest"];
+    private static readonly int[] RatingFacets = [4, 3, 2, 1];
 }
+
+public sealed record SearchFilters(
+    string? Q, string? Category, decimal? MinPrice, decimal? MaxPrice, double? MinRating, bool InStock, bool Deals);
+
+public sealed record FacetValue<T>(T Value, int Count);
+
+/// <summary>Result counts per refinement: by category, per minimum star rating, in stock and on deal.</summary>
+public sealed record SearchFacets(
+    IReadOnlyList<FacetValue<string>> Categories, IReadOnlyList<FacetValue<int>> Ratings, int InStock, int Deals);
