@@ -214,7 +214,10 @@ then removed, and Notification turns the event into a "back in stock" notificati
 product from Catalog again and skips the event if that price or currency is no longer current, so a
 late or redelivered event does not advertise a price the shopper can no longer get. If Catalog
 cannot be reached, the alert is sent with the event's price rather than lost, because consumers do
-not retry. For every wish list holding the product at a higher price than when it was saved, Cart
+not retry. Wish-list entries retain the currency of the saved price. Price-drop comparisons and
+alerts require that saved currency to match the current currency; legacy entries with unknown
+saved currencies are skipped rather than inferred from Catalog. For every wish list holding the
+product at a higher saved price in the same currency, Cart
 publishes one `wishlist.price-dropped` event whose id is derived from the drop event and the user.
 Notification uses that id as the notification id and only delivers a notification it has just
 created, so a redelivered alert reaches the shopper once. The notification is titled "Price drop",

@@ -255,7 +255,7 @@ app.MapPost("/api/wishlist/{userId}/items", async (
     var list = await ShoppingState.ChangeWishListAsync(repo, userId, true, list =>
     {
         if (list.Items.Any(i => i.ProductId == product.Id)) return StateChange.Unchanged;
-        list.Items.Add(new WishListItem { ProductId = product.Id, Name = product.Name, PriceWhenAdded = product.Price, EntryId = Guid.NewGuid().ToString("N") });
+        list.Items.Add(new WishListItem { ProductId = product.Id, Name = product.Name, PriceWhenAdded = product.Price, CurrencyWhenAdded = product.Currency, EntryId = Guid.NewGuid().ToString("N") });
         return StateChange.Changed;
     }, ct);
 

@@ -72,6 +72,8 @@ public class CartAndWishListTests
 
         await client.PostAsJsonAsync($"{wishList}/items", new { productId = kettle.Id });
         var addedTwice = await client.PostAsJsonAsync($"{wishList}/items", new { productId = kettle.Id });
+        var stored = await cartService.Services.GetRequiredService<IDocumentRepository<WishList>>().GetAsync(userId);
+        Assert.Equal("USD", Assert.Single(stored!.Items).CurrencyWhenAdded);
         var unknown = await client.PostAsJsonAsync($"{wishList}/items", new { productId = "p-missing" });
         kettle.Price = 45m;
         var view = await client.GetFromJsonAsync<JsonElement>(wishList);
@@ -91,6 +93,41 @@ public class CartAndWishListTests
         Assert.Equal(0, result.GetProperty("wishList").GetProperty("items").GetArrayLength());
         var line = Assert.Single(result.GetProperty("cart").GetProperty("items").EnumerateArray());
         Assert.Equal(45m, line.GetProperty("price").GetDecimal());
+    }
+
+    [Theory]
+    [InlineData("USD", true)]
+    [InlineData("usd", true)]
+    [InlineData("INR", false)]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData(" ", false)]
+    public async Task Wish_list_price_drops_require_a_known_matching_saved_currency(string? savedCurrency, bool expectedDrop)
+    {
+        var product = new Product { Id = $"p-{Guid.NewGuid():N}", Name = "Kettle", Price = 90m, Currency = "USD" };
+        var document = new WishListItem
+        {
+            ProductId = product.Id, PriceWhenAdded = 5000m, CurrencyWhenAdded = savedCurrency
+        }.ToBsonDocument();
+        if (savedCurrency is null) document.Remove("CurrencyWhenAdded");
+        var item = BsonSerializer.Deserialize<WishListItem>(document);
+        Assert.Equal(savedCurrency, item.CurrencyWhenAdded);
+        var list = new WishList { Id = $"user-{Guid.NewGuid():N}", Items = { item } };
+        var repository = new InMemoryDocumentRepository<WishList>($"wishlists-{Guid.NewGuid():N}");
+        await repository.UpsertAsync(list);
+        await ShoppingState.ChangeWishListAsync(repository, list.Id, false, current =>
+        {
+            current.Items[0].Name = product.Name;
+            return StateChange.Changed;
+        }, CancellationToken.None);
+        list = (await repository.GetAsync(list.Id))!;
+        Assert.Equal(savedCurrency, Assert.Single(list.Items).CurrencyWhenAdded);
+        var catalog = CatalogClientOver(new FakeCatalog(product));
+
+        var view = await CartLines.ToViewAsync(list, catalog, CancellationToken.None);
+
+        Assert.Equal(expectedDrop, Assert.Single(view.Items).PriceDropped);
+        Assert.Equal(savedCurrency, item.CurrencyWhenAdded);
     }
 
     [Fact]
@@ -346,8 +383,11 @@ public class CartAndWishListTests
         var rug = new Product { Id = "p-rug", Name = "Wool rug", Price = 40m, Currency = "INR", Stock = 2 };
         var catalog = new FakeCatalog(rug);
         var events = new CapturingPublisher();
-        foreach (var (userId, productId, priceWhenAdded) in new[]
-                 { ("saved-high", "p-rug", 50m), ("saved-low", "p-rug", 35m), ("saved-same", "p-rug", 40m), ("other", "p-vase", 90m) })
+        foreach (var (userId, productId, priceWhenAdded, currencyWhenAdded) in new[]
+                 { ("saved-high", "p-rug", 50m, "inr"), ("saved-low", "p-rug", 35m, "INR"),
+                   ("saved-same", "p-rug", 40m, "INR"), ("other", "p-vase", 90m, "INR"),
+                   ("currency-changed", "p-rug", 5000m, "USD"), ("legacy", "p-rug", 5000m, (string?)null),
+                   ("empty-currency", "p-rug", 5000m, ""), ("blank-currency", "p-rug", 5000m, " ") })
         {
             await wishLists.UpsertAsync(new WishList
             {
@@ -356,7 +396,7 @@ public class CartAndWishListTests
                 Items =
                 {
                     new WishListItem { ProductId = $"p-lamp-{userId}", Name = "Lamp", PriceWhenAdded = 10m },
-                    new WishListItem { ProductId = productId, Name = productId, PriceWhenAdded = priceWhenAdded }
+                    new WishListItem { ProductId = productId, Name = productId, PriceWhenAdded = priceWhenAdded, CurrencyWhenAdded = currencyWhenAdded }
                 }
             });
         }

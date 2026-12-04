@@ -38,7 +38,9 @@ public static class WishListPriceAlerts
         foreach (var list in lists)
         {
             var item = list.Items.FirstOrDefault(i => i.ProductId == productId);
-            if (item is null || drop.Price >= item.PriceWhenAdded) continue;
+            if (item is null || string.IsNullOrWhiteSpace(item.CurrencyWhenAdded)
+                || !string.Equals(item.CurrencyWhenAdded, drop.Currency, StringComparison.OrdinalIgnoreCase)
+                || drop.Price >= item.PriceWhenAdded) continue;
             await publisher.PublishAsync(Topics.WishListPriceDropped, list.UserId, new
             {
                 eventId = AlertId(drop.EventId, list.UserId),

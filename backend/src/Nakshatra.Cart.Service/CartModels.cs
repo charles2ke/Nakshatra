@@ -61,7 +61,9 @@ public static class CartLines
                     product?.Currency,
                     product?.Stock,
                     product?.ImageUrl ?? string.Empty,
-                    product is not null && product.Price < item.PriceWhenAdded);
+                    product is not null && !string.IsNullOrWhiteSpace(item.CurrencyWhenAdded)
+                        && string.Equals(item.CurrencyWhenAdded, product.Currency, StringComparison.OrdinalIgnoreCase)
+                        && product.Price < item.PriceWhenAdded);
             })
             .ToList();
 

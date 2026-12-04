@@ -104,7 +104,7 @@ public static class ShoppingState
         Id = list.Id, UserId = list.UserId, Revision = list.Revision,
         Items = list.Items.Select(item => new WishListItem
         {
-            ProductId = item.ProductId, Name = item.Name, PriceWhenAdded = item.PriceWhenAdded,
+            ProductId = item.ProductId, Name = item.Name, PriceWhenAdded = item.PriceWhenAdded, CurrencyWhenAdded = item.CurrencyWhenAdded,
             AddedAt = item.AddedAt, EntryId = item.EntryId
         }).ToList()
     };

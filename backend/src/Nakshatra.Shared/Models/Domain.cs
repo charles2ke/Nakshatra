@@ -108,6 +108,8 @@ public class WishListItem
     public string Name { get; set; } = string.Empty;
     /// <summary>Price when the item was added, so a later price drop can be pointed out.</summary>
     public decimal PriceWhenAdded { get; set; }
+    /// <summary>Currency of the saved price; null for legacy entries whose currency is unknown.</summary>
+    public string? CurrencyWhenAdded { get; set; }
     public DateTime AddedAt { get; set; } = DateTime.UtcNow;
     [JsonIgnore]
     public string EntryId { get; set; } = string.Empty;
