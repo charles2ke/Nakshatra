@@ -59,7 +59,7 @@ flowchart LR
 | `backend/src/Nakshatra.*.Service` | The 14 domain microservices (ASP.NET Core minimal APIs) |
 | `backend/src/Nakshatra.Shared` | Shared models, storage, caching, messaging and `ServiceDefaults` |
 | `backend/tests/Nakshatra.Tests` | Unit and endpoint tests |
-| `frontend/` | React + Vite portal, i18n (en/es/hi) and Playwright e2e tests |
+| `frontend/` | React + Vite portal, i18n (bn/de/en/es/fr/ga/hi/it/zh) and Playwright e2e tests |
 | `infra/k8s/` | Kubernetes manifests (namespace, config, one per service, portal + ingress) |
 | `docs/architecture.md` | Architecture and system design documentation |
 | `docker-compose.yml` | Full local stack: Mongo, Redis, Kafka, all services and the portal |

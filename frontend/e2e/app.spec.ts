@@ -1,8 +1,18 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { mockAllApis, injectCustomerPersona, injectAdminPersona, injectFulfillmentPersona, setPersonaAndReload, CART, NOTIFICATIONS, ORDER, PRODUCTS, SHIPMENTS } from './helpers';
+import fs from 'fs';
 import path from 'path';
 
 const ss = (name: string) => path.join('e2e', 'screenshots', `${name}.png`);
+
+// The Customer nav, with its cart and unread badges, has to stay on one line at 1280 px.
+async function expectNavOnOneLine(page: Page) {
+  await expect(page.locator('[data-testid="nav-cart-badge"]')).toBeVisible();
+  await expect(page.locator('[data-testid="nav-notifications-badge"]')).toBeVisible();
+  const rows = await page.locator('[data-testid="main-nav"] > .nav-item')
+    .evaluateAll(items => new Set(items.map(item => Math.round(item.getBoundingClientRect().top))).size);
+  expect(rows).toBe(1);
+}
 
 test('home page renders product grid and search', async ({ page }) => {
   await mockAllApis(page);
@@ -208,6 +218,7 @@ test('switching to Spanish updates visible nav text', async ({ page }) => {
   await expect(page.locator('[data-testid="nav-cart"]')).toHaveText('Carrito');
   await expect(page.locator('[data-testid="nav-wishlist"]')).toHaveText('Lista de deseos');
   await expect(page.locator('[data-testid="nav-addresses"]')).toHaveText('Direcciones');
+  await expectNavOnOneLine(page);
   await page.screenshot({ path: 'e2e/screenshots/locale-es.png' });
 });
 
@@ -233,6 +244,88 @@ test('lang switcher dropdown changes locale live', async ({ page }) => {
   await page.selectOption('[data-testid="lang-select"]', 'es');
   await expect(page.locator('[data-testid="home-title"]')).toHaveText('Tienda Nakshatra');
   await page.screenshot({ path: 'e2e/screenshots/locale-switcher-es.png' });
+});
+
+const MORE_LOCALES = [
+  { code: 'bn', language: 'Bengali', title: 'নক্ষত্র শপ', cart: 'কার্ট' },
+  { code: 'de', language: 'German', title: 'Nakshatra-Shop', cart: 'Warenkorb' },
+  { code: 'fr', language: 'French', title: 'Boutique Nakshatra', cart: 'Panier' },
+  { code: 'ga', language: 'Irish', title: 'Siopa Nakshatra', cart: 'Cairt' },
+  { code: 'it', language: 'Italian', title: 'Negozio Nakshatra', cart: 'Carrello' },
+  { code: 'zh', language: 'Simplified Chinese', title: 'Nakshatra 商城', cart: '购物车' },
+];
+
+for (const { code, language, title, cart } of MORE_LOCALES) {
+  test(`switching to ${language} translates the page, keeps Latin digits and fits the nav on one line`, async ({ page }) => {
+    await mockAllApis(page);
+    await injectCustomerPersona(page);
+    await page.goto('/');
+    await page.selectOption('[data-testid="lang-select"]', code);
+    await expect(page.locator('html')).toHaveAttribute('lang', code);
+    await expect(page.locator('[data-testid="home-title"]')).toHaveText(title);
+    await expect(page.locator('[data-testid="nav-cart"]')).toHaveText(cart);
+    // Intl would write Bengali prices in Bengali digits; every locale prints Latin ones.
+    await expect(page.locator('[data-testid="card-price-p1"]')).toContainText(/2\D?999/);
+    await expectNavOnOneLine(page);
+    await page.screenshot({ path: ss(`locale-${code}`) });
+  });
+}
+
+test('Irish dates keep the day-month order where the browser has no Irish locale data', async ({ page }) => {
+  await mockAllApis(page);
+  await injectCustomerPersona(page);
+  await page.addInitScript(() => { localStorage.setItem('nakshatra_locale', 'ga'); });
+  await page.route('**/api/orders/user/**', route => route.fulfill({
+    json: [{ ...ORDER, estimatedDelivery: '2024-06-06T00:00:00Z' }],
+  }));
+  await page.goto('/orders');
+  // Chromium would otherwise print the US "Jun 6, 2024"; Irish English gives "6 Jun 2024".
+  await expect(page.getByTestId(`order-eta-${ORDER.id}`)).toContainText(/\b6 \S+ 2024/);
+});
+
+test('a catalog other than English downloads only when its language is picked', async ({ page }) => {
+  await mockAllApis(page);
+  await injectCustomerPersona(page);
+  const fetched = new Set<string>();
+  page.on('request', request => {
+    const match = request.url().match(/\/locales\/(\w+)\.json/);
+    if (match && match[1] !== 'en') fetched.add(match[1]);
+  });
+  await page.goto('/');
+  await expect(page.locator('[data-testid="home-title"]')).toHaveText('Nakshatra Shop');
+  expect([...fetched]).toEqual([]);
+  await page.selectOption('[data-testid="lang-select"]', 'it');
+  await expect(page.locator('[data-testid="home-title"]')).toHaveText('Negozio Nakshatra');
+  expect([...fetched]).toEqual(['it']);
+});
+
+test('a language whose catalog fails to download leaves the page in English', async ({ page }) => {
+  await mockAllApis(page);
+  await injectCustomerPersona(page);
+  await page.route(/\/locales\/de\.json/, route => route.abort());
+  await page.addInitScript(() => { localStorage.setItem('nakshatra_locale', 'de'); });
+  await page.goto('/');
+  await expect(page.locator('[data-testid="home-title"]')).toHaveText('Nakshatra Shop');
+  await expect(page.locator('[data-testid="lang-select"]')).toHaveValue('en');
+  // Picking it again fails the same way, and the switcher goes back to the language on screen.
+  await page.selectOption('[data-testid="lang-select"]', 'de');
+  await expect(page.locator('[data-testid="lang-select"]')).toHaveValue('en');
+  await expect(page.locator('[data-testid="home-title"]')).toHaveText('Nakshatra Shop');
+});
+
+test('every catalog has the keys and placeholders of the English one', () => {
+  const dir = path.join('src', 'i18n', 'locales');
+  const read = (file: string): Record<string, string> => JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+  const placeholders = (text: string) => (text.match(/\{\w+\}/g) ?? []).sort();
+  const en = read('en.json');
+  for (const file of fs.readdirSync(dir).filter(f => f.endsWith('.json') && f !== 'en.json')) {
+    const catalog = read(file);
+    expect(Object.keys(en).filter(key => !(key in catalog)), `keys missing from ${file}`).toEqual([]);
+    expect(Object.keys(catalog).filter(key => !(key in en)), `keys in ${file} that en.json lacks`).toEqual([]);
+    for (const [key, text] of Object.entries(en)) {
+      expect(placeholders(catalog[key]), `placeholders of ${key} in ${file}`).toEqual(placeholders(text));
+    }
+  }
 });
 
 test('inventory page shows stock positions and reorder suggestions', async ({ page }) => {
