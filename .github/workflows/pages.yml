@@ -1,11 +1,15 @@
 name: Deploy portal to GitHub Pages
 
 on:
-  # Every push to main redeploys the portal. Without this the legacy
-  # "pages build and deployment" job could publish the repository README
-  # instead of the built site.
   push:
     branches: [main]
+  # While Settings -> Pages -> Source is "Deploy from a branch", every push to
+  # main also starts GitHub's own "pages build and deployment" run. It publishes
+  # a Jekyll-rendered README.md and usually finishes after the deploy above, so
+  # redeploy the portal once it completes.
+  workflow_run:
+    workflows: [pages-build-deployment]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -25,17 +29,17 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v7
-      # Switch the Pages source to GitHub Actions. While the repository is on
-      # the legacy branch-based source, Pages publishes a Jekyll-rendered
-      # README.md instead of the portal built below.
-      - name: Use this workflow as the Pages source
+      # GITHUB_TOKEN cannot change the Pages source (that needs the
+      # Administration permission), so only report it.
+      - name: Check the Pages source
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          gh api -X POST "repos/$REPO/pages" -f build_type=workflow ||
-            gh api -X PUT "repos/$REPO/pages" -f build_type=workflow ||
-            echo "::warning::Could not set the Pages source to GitHub Actions; set Settings -> Pages -> Source to 'GitHub Actions' manually."
+          build_type=$(gh api "repos/$REPO/pages" --jq .build_type) || build_type=unknown
+          if [ "$build_type" != workflow ]; then
+            echo "::warning title=Pages source is not GitHub Actions::build_type is '$build_type'. GitHub's branch build publishes README.md on every push to main until this workflow redeploys the portal. Set Settings -> Pages -> Source to 'GitHub Actions' to stop that build."
+          fi
       - uses: actions/configure-pages@v6
       - uses: actions/setup-node@v7
         with:
