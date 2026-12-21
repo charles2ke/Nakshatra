@@ -1,6 +1,6 @@
 # Nakshatra — Architecture & System Design
 
-Nakshatra is an online shopping platform built as a set of small .NET microservices behind a
+Nakshatra is an online shopping platform built as a set of small .NET 11 microservices behind a
 single API gateway, with a React single-page portal as the only user-facing client. Services
 communicate synchronously over HTTP for reads and asynchronously over Kafka for domain events.
 
@@ -466,7 +466,7 @@ flowchart TB
   `90-portal-and-ingress.yaml`. Discovery is DNS-based, and every routing/backing-store address
   comes from the ConfigMap so images stay environment-agnostic.
 - **Images**: one parameterized `backend/Dockerfile` (`SERVICE` and `INSTALL_FFMPEG` build args)
-  for every .NET service; `frontend.Dockerfile` builds the portal with Node.js 26 and serves it
+  for every .NET 11 service; `frontend.Dockerfile` builds the portal with Node.js 26 and serves it
   from nginx 1.30. Compose runs MongoDB 9, Redis 8 and Apache Kafka 4.4 in KRaft mode (no
   ZooKeeper).
 
