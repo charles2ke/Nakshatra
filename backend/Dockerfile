@@ -2,13 +2,13 @@
 # Usage: docker build -f backend/Dockerfile --build-arg SERVICE=Nakshatra.Catalog.Service .
 ARG SERVICE=Nakshatra.Gateway
 
-FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 ARG SERVICE
 WORKDIR /src
 COPY backend/ ./backend/
 RUN dotnet publish "backend/src/${SERVICE}/${SERVICE}.csproj" -c Release -o /app/publish
 
-FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS final
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
 ARG SERVICE
 # The media service transcodes uploads with ffmpeg; other services skip the extra layer.
 ARG INSTALL_FFMPEG=false

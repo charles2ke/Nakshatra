@@ -1,6 +1,6 @@
 # Nakshatra
 
-Nakshatra is an online shopping platform: a .NET 11 microservice backend behind a single API
+Nakshatra is an online shopping platform: a .NET 10 microservice backend behind a single API
 gateway, plus a React + TypeScript portal for customers, vendors, admins and fulfillment agents.
 
 🌐 **Live portal: https://charles2ke.github.io/Nakshatra/** — the React portal published to
@@ -128,7 +128,7 @@ docker compose up --build
 
 ## Run pieces individually
 
-Prerequisites: the .NET 11 SDK and Node.js 26, the versions the Docker images and the Pages
+Prerequisites: the .NET 10 SDK and Node.js 26, the versions the Docker images and the Pages
 workflow build with.
 
 Backend (any service; the gateway expects services on ports 5001–5014):
