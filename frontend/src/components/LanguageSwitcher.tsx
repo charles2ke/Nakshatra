@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocale, LOCALE_NAMES } from '../i18n/LocaleContext';
 import type { Locale } from '../i18n/LocaleContext';
 import LanguageFlag from './LanguageFlag';
@@ -9,7 +9,23 @@ export default function LanguageSwitcher() {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLUListElement>(null);
   const label = `${t('lang.switcher.label')}: ${LOCALE_NAMES[locale]}`;
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    function keepMenuInViewport() {
+      const menu = menuRef.current;
+      if (!menu) return;
+      menu.style.transform = '';
+      const { left, right } = menu.getBoundingClientRect();
+      const offset = Math.max(0, -left) - Math.max(0, right - window.innerWidth);
+      menu.style.transform = `translateX(${offset}px)`;
+    }
+    keepMenuInViewport();
+    window.addEventListener('resize', keepMenuInViewport);
+    return () => window.removeEventListener('resize', keepMenuInViewport);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -51,7 +67,7 @@ export default function LanguageSwitcher() {
         <LanguageFlag locale={locale} />
       </button>
       {open && (
-        <ul id="lang-menu" className="lang-menu" data-testid="lang-menu" aria-label={t('lang.switcher.label')}>
+        <ul id="lang-menu" className="lang-menu" data-testid="lang-menu" aria-label={t('lang.switcher.label')} ref={menuRef}>
           {(Object.entries(LOCALE_NAMES) as [Locale, string][]).map(([code, name]) => (
             <li key={code}>
               <button

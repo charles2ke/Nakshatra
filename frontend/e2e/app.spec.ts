@@ -293,6 +293,31 @@ test('language switcher shows flags and a menu of flags with language names', as
   await page.screenshot({ path: ss('lang-flag-fr') });
 });
 
+test('language menu stays within the viewport when the header wraps', async ({ page }, testInfo) => {
+  await mockAllApis(page);
+  await injectCustomerPersona(page);
+  await page.goto('/');
+  await page.getByTestId('lang-switcher-btn').click();
+  for (const width of [160, 200, 220, 240, 260, 280, 300, 320, 375, 480, 640, 641, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    const menu = page.getByTestId('lang-menu');
+    await expect.poll(async () => {
+      const box = await menu.boundingBox();
+      return box !== null && box.x >= 0 && box.x + box.width <= width;
+    }).toBe(true);
+    if (width === 200) await page.screenshot({ path: testInfo.outputPath('language-menu-mobile.png') });
+  }
+  await page.getByTestId('lang-option-fr').click();
+  await expect(page.getByTestId('lang-menu')).toBeHidden();
+  await expect(page.getByTestId('home-title')).toHaveText('Boutique Nakshatra');
+  await page.setViewportSize({ width: 200, height: 800 });
+  await page.getByTestId('lang-switcher-btn').click();
+  const box = await page.getByTestId('lang-menu').boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.x).toBeGreaterThanOrEqual(0);
+  expect(box!.x + box!.width).toBeLessThanOrEqual(200);
+});
+
 const MORE_LOCALES = [
   { code: 'bn', language: 'Bengali', title: 'নক্ষত্র শপ', cart: 'কার্ট' },
   { code: 'de', language: 'German', title: 'Nakshatra-Shop', cart: 'Warenkorb' },
