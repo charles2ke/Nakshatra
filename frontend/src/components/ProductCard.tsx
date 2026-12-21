@@ -5,6 +5,7 @@ import PriceTag from './PriceTag';
 import StarRating from './StarRating';
 import StockNotice from './StockNotice';
 import CompareToggle from './CompareToggle';
+import placeholder from '../product-placeholder.svg';
 
 interface Props {
   product: Product;
@@ -21,7 +22,7 @@ export default function ProductCard({ product, onAddToCart, onQuickView, showCom
   return (
     <div className="product-card" data-testid={`product-card-${product.id}`}>
       <Link to={`/product/${product.id}`}>
-        <img src={product.imageUrl || 'https://placehold.co/200x150'} alt={product.name} className="product-img" />
+        <img src={product.imageUrl || placeholder} alt={product.name} className={product.imageUrl ? 'product-img' : 'product-img is-placeholder'} />
         <div className="product-name">{product.name}</div>
         {reviewCount > 0 && <StarRating rating={product.averageRating ?? 0} count={reviewCount} testId={`card-rating-${product.id}`} />}
         <PriceTag product={product} testId={`card-price-${product.id}`} />

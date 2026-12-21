@@ -29,7 +29,47 @@ test('home page renders product grid and search', async ({ page }) => {
   await expect(page.locator('[data-testid="product-grid"]')).toBeVisible();
   const cards = page.locator('[data-testid^="product-card-"]');
   await expect(cards).toHaveCount(2);
-  await page.screenshot({ path: ss('home-page') });
+  await expect.poll(() => cards.first().locator('img').evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
+  await page.screenshot({ path: ss('home-page'), animations: 'disabled' });
+});
+
+test('mobile storefront keeps navigation, menus and search within reach', async ({ page }) => {
+  await mockAllApis(page);
+  await injectCustomerPersona(page);
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto('/');
+  await expect(page.getByTestId('product-grid')).toBeVisible();
+  for (const width of [320, 540, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.getByTestId('persona-switcher-btn').click();
+    await expect(page.getByTestId('persona-dropdown')).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Escape');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    await expect(page.getByTestId('home-search-btn')).toBeInViewport({ ratio: 1 });
+  }
+  const links = page.getByTestId('main-nav').getByRole('link');
+  for (const link of await links.all()) {
+    const box = await link.boundingBox();
+    expect(box?.width).toBeGreaterThanOrEqual(44);
+    expect(box?.height).toBeGreaterThanOrEqual(44);
+  }
+  await page.mouse.move(0, 0);
+  await page.getByTestId('persona-switcher-btn').blur();
+  await page.screenshot({ path: ss('home-mobile'), animations: 'disabled' });
+});
+
+test('storefront entrances respect reduced motion', async ({ page }) => {
+  await mockAllApis(page);
+  await injectCustomerPersona(page);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.goto('/');
+  const grid = page.getByTestId('product-grid');
+  const artworkAnimation = () => page.locator('.shop-hero').evaluate(el => getComputedStyle(el, '::before').animationName);
+  await expect(grid).not.toHaveCSS('animation-name', 'none');
+  expect(await artworkAnimation()).not.toBe('none');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(grid).toHaveCSS('animation-name', 'none');
+  expect(await artworkAnimation()).toBe('none');
 });
 
 test('home search shows results', async ({ page }) => {

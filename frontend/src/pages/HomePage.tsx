@@ -60,19 +60,21 @@ export default function HomePage() {
 
   return (
     <div data-testid="home-page">
-      <h1 data-testid="home-title">{t('home.title')}</h1>
-      <form className="search-bar" role="search" onSubmit={e => { e.preventDefault(); doSearch(query); }}>
-        <SuggestInput
-          testId="home-search-input"
-          type="search"
-          aria-label={t('home.searchPlaceholder')}
-          placeholder={t('home.searchPlaceholder')}
-          value={query}
-          onChange={setQuery}
-          onSelect={s => { setQuery(s); doSearch(s); }}
-        />
-        <button type="submit" data-testid="home-search-btn">{t('home.searchBtn')}</button>
-      </form>
+      <div className="shop-hero">
+        <h1 data-testid="home-title">{t('home.title')}</h1>
+        <form className="search-bar" role="search" onSubmit={e => { e.preventDefault(); doSearch(query); }}>
+          <SuggestInput
+            testId="home-search-input"
+            type="search"
+            aria-label={t('home.searchPlaceholder')}
+            placeholder={t('home.searchPlaceholder')}
+            value={query}
+            onChange={setQuery}
+            onSelect={s => { setQuery(s); doSearch(s); }}
+          />
+          <button type="submit" data-testid="home-search-btn">{t('home.searchBtn')}</button>
+        </form>
+      </div>
       <div className="toast-region" role="status" aria-live="polite">
         {toast && <div className="toast" data-testid="cart-toast">{toast}</div>}
       </div>
