@@ -6,6 +6,12 @@ import path from 'path';
 const ss = (name: string) => path.join('e2e', 'screenshots', `${name}.png`);
 
 // The Customer nav, with its cart and unread badges, has to stay on one line at 1280 px.
+// The language switcher shows a flag; picking a language opens its menu and clicks that language.
+async function pickLanguage(page: Page, code: string) {
+  await page.getByTestId('lang-switcher-btn').click();
+  await page.getByTestId(`lang-option-${code}`).click();
+}
+
 async function expectNavOnOneLine(page: Page) {
   await expect(page.locator('[data-testid="nav-cart-badge"]')).toBeVisible();
   await expect(page.locator('[data-testid="nav-notifications-badge"]')).toBeVisible();
@@ -214,10 +220,10 @@ test('switching to Spanish updates visible nav text', async ({ page }) => {
   await page.addInitScript(() => { localStorage.setItem('nakshatra_locale', 'es'); });
   await page.goto('/');
   await expect(page.locator('[data-testid="home-title"]')).toHaveText('Tienda Nakshatra');
-  await expect(page.locator('[data-testid="nav-home"]')).toHaveText('Inicio');
-  await expect(page.locator('[data-testid="nav-cart"]')).toHaveText('Carrito');
-  await expect(page.locator('[data-testid="nav-wishlist"]')).toHaveText('Lista de deseos');
-  await expect(page.locator('[data-testid="nav-addresses"]')).toHaveText('Direcciones');
+  await expect(page.locator('[data-testid="nav-home"]')).toHaveAccessibleName('Inicio');
+  await expect(page.locator('[data-testid="nav-cart"]')).toHaveAccessibleName('Carrito');
+  await expect(page.locator('[data-testid="nav-wishlist"]')).toHaveAccessibleName('Lista de deseos');
+  await expect(page.locator('[data-testid="nav-addresses"]')).toHaveAccessibleName('Direcciones');
   await expectNavOnOneLine(page);
   await page.screenshot({ path: 'e2e/screenshots/locale-es.png' });
 });
@@ -228,9 +234,9 @@ test('switching to Hindi updates visible text', async ({ page }) => {
   await page.addInitScript(() => { localStorage.setItem('nakshatra_locale', 'hi'); });
   await page.goto('/');
   await expect(page.locator('[data-testid="home-title"]')).toHaveText('नक्षत्र शॉप');
-  await expect(page.locator('[data-testid="nav-home"]')).toHaveText('मुख्य पृष्ठ');
-  await expect(page.locator('[data-testid="nav-wishlist"]')).toHaveText('विश लिस्ट');
-  await expect(page.locator('[data-testid="nav-addresses"]')).toHaveText('पते');
+  await expect(page.locator('[data-testid="nav-home"]')).toHaveAccessibleName('मुख्य पृष्ठ');
+  await expect(page.locator('[data-testid="nav-wishlist"]')).toHaveAccessibleName('विश लिस्ट');
+  await expect(page.locator('[data-testid="nav-addresses"]')).toHaveAccessibleName('पते');
   await page.screenshot({ path: 'e2e/screenshots/locale-hi.png' });
 });
 
@@ -241,9 +247,50 @@ test('lang switcher dropdown changes locale live', async ({ page }) => {
   // Default en
   await expect(page.locator('[data-testid="home-title"]')).toHaveText('Nakshatra Shop');
   // Switch to Spanish via select
-  await page.selectOption('[data-testid="lang-select"]', 'es');
+  await pickLanguage(page, 'es');
   await expect(page.locator('[data-testid="home-title"]')).toHaveText('Tienda Nakshatra');
   await page.screenshot({ path: 'e2e/screenshots/locale-switcher-es.png' });
+});
+
+test('nav tabs are icons named by their translated label', async ({ page }) => {
+  await mockAllApis(page);
+  await injectCustomerPersona(page);
+  await page.goto('/');
+  const cart = page.getByTestId('nav-cart');
+  await expect(cart.locator('.nav-icon')).toHaveText('🛒');
+  await expect(cart.locator('.nav-icon')).toHaveAttribute('aria-hidden', 'true');
+  await expect(cart).toHaveAccessibleName('Cart');
+  await expect(cart).toHaveAttribute('title', 'Cart');
+  await expect(page.getByRole('link', { name: 'Wish List' })).toHaveAttribute('href', '/wishlist');
+  await page.screenshot({ path: ss('nav-icons') });
+});
+
+test('language switcher shows flags and a menu of flags with language names', async ({ page }) => {
+  await mockAllApis(page);
+  await injectCustomerPersona(page);
+  await page.goto('/');
+  const button = page.getByTestId('lang-switcher-btn');
+  await expect(button.getByTestId('lang-flag-en')).toBeVisible();
+  await expect(button).toHaveAccessibleName('Language: English');
+  await expect(button).toHaveAttribute('aria-expanded', 'false');
+  await button.click();
+  await expect(button).toHaveAttribute('aria-expanded', 'true');
+  const menu = page.getByTestId('lang-menu');
+  await expect(menu.locator('.lang-option')).toHaveCount(9);
+  await expect(page.getByTestId('lang-option-en')).toHaveAttribute('aria-current', 'true');
+  await expect(page.getByTestId('lang-option-fr')).toHaveAccessibleName('Français');
+  await expect(page.getByTestId('lang-option-fr').getByTestId('lang-flag-fr')).toBeVisible();
+  await page.screenshot({ path: ss('lang-flag-menu') });
+  // Escape closes the menu and gives focus back to the flag.
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await expect(button).toBeFocused();
+  await pickLanguage(page, 'fr');
+  await expect(page.getByTestId('home-title')).toHaveText('Boutique Nakshatra');
+  await expect(button.getByTestId('lang-flag-fr')).toBeVisible();
+  await expect(button).toHaveAccessibleName('Langue: Français');
+  await expect(menu).toBeHidden();
+  await page.screenshot({ path: ss('lang-flag-fr') });
 });
 
 const MORE_LOCALES = [
@@ -260,10 +307,10 @@ for (const { code, language, title, cart } of MORE_LOCALES) {
     await mockAllApis(page);
     await injectCustomerPersona(page);
     await page.goto('/');
-    await page.selectOption('[data-testid="lang-select"]', code);
+    await pickLanguage(page, code);
     await expect(page.locator('html')).toHaveAttribute('lang', code);
     await expect(page.locator('[data-testid="home-title"]')).toHaveText(title);
-    await expect(page.locator('[data-testid="nav-cart"]')).toHaveText(cart);
+    await expect(page.locator('[data-testid="nav-cart"]')).toHaveAccessibleName(cart);
     // Intl would write Bengali prices in Bengali digits; every locale prints Latin ones.
     await expect(page.locator('[data-testid="card-price-p1"]')).toContainText(/2\D?999/);
     await expectNavOnOneLine(page);
@@ -294,7 +341,7 @@ test('a catalog other than English downloads only when its language is picked', 
   await page.goto('/');
   await expect(page.locator('[data-testid="home-title"]')).toHaveText('Nakshatra Shop');
   expect([...fetched]).toEqual([]);
-  await page.selectOption('[data-testid="lang-select"]', 'it');
+  await pickLanguage(page, 'it');
   await expect(page.locator('[data-testid="home-title"]')).toHaveText('Negozio Nakshatra');
   expect([...fetched]).toEqual(['it']);
 });
@@ -306,10 +353,10 @@ test('a language whose catalog fails to download leaves the page in English', as
   await page.addInitScript(() => { localStorage.setItem('nakshatra_locale', 'de'); });
   await page.goto('/');
   await expect(page.locator('[data-testid="home-title"]')).toHaveText('Nakshatra Shop');
-  await expect(page.locator('[data-testid="lang-select"]')).toHaveValue('en');
+  await expect(page.getByTestId('lang-switcher-btn')).toHaveAccessibleName('Language: English');
   // Picking it again fails the same way, and the switcher goes back to the language on screen.
-  await page.selectOption('[data-testid="lang-select"]', 'de');
-  await expect(page.locator('[data-testid="lang-select"]')).toHaveValue('en');
+  await pickLanguage(page, 'de');
+  await expect(page.getByTestId('lang-switcher-btn')).toHaveAccessibleName('Language: English');
   await expect(page.locator('[data-testid="home-title"]')).toHaveText('Nakshatra Shop');
 });
 

@@ -1,21 +1,73 @@
+import { useEffect, useRef, useState } from 'react';
 import { useLocale, LOCALE_NAMES } from '../i18n/LocaleContext';
 import type { Locale } from '../i18n/LocaleContext';
+import LanguageFlag from './LanguageFlag';
 
+/** Shows the flag of the language on screen; opens a list of flags with the language names to pick another. */
 export default function LanguageSwitcher() {
   const { locale, setLocale, t } = useLocale();
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const label = `${t('lang.switcher.label')}: ${LOCALE_NAMES[locale]}`;
+
+  useEffect(() => {
+    if (!open) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== 'Escape') return;
+      setOpen(false);
+      buttonRef.current?.focus();
+    }
+    function onPointerDown(e: MouseEvent) {
+      if (!containerRef.current?.contains(e.target as Node)) setOpen(false);
+    }
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('mousedown', onPointerDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('mousedown', onPointerDown);
+    };
+  }, [open]);
+
+  function pick(code: Locale) {
+    setLocale(code);
+    setOpen(false);
+    buttonRef.current?.focus();
+  }
+
   return (
-    <div className="lang-switcher" data-testid="lang-switcher">
-      <label htmlFor="lang-select" className="sr-only">{t('lang.switcher.label')}</label>
-      <select
-        id="lang-select"
-        data-testid="lang-select"
-        value={locale}
-        onChange={e => setLocale(e.target.value as Locale)}
+    <div className="lang-switcher" data-testid="lang-switcher" ref={containerRef}>
+      <button
+        type="button"
+        ref={buttonRef}
+        className="lang-switcher-btn"
+        data-testid="lang-switcher-btn"
+        aria-label={label}
+        title={label}
+        aria-expanded={open}
+        aria-controls={open ? 'lang-menu' : undefined}
+        onClick={() => setOpen(o => !o)}
       >
-        {(Object.entries(LOCALE_NAMES) as [Locale, string][]).map(([code, name]) => (
-          <option key={code} value={code} lang={code}>{name}</option>
-        ))}
-      </select>
+        <LanguageFlag locale={locale} />
+      </button>
+      {open && (
+        <ul id="lang-menu" className="lang-menu" data-testid="lang-menu" aria-label={t('lang.switcher.label')}>
+          {(Object.entries(LOCALE_NAMES) as [Locale, string][]).map(([code, name]) => (
+            <li key={code}>
+              <button
+                type="button"
+                className="lang-option"
+                data-testid={`lang-option-${code}`}
+                aria-current={code === locale ? 'true' : undefined}
+                onClick={() => pick(code)}
+              >
+                <LanguageFlag locale={code} />
+                <span lang={code}>{name}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
