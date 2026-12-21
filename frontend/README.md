@@ -75,12 +75,12 @@ npm run build
   paint, so the wrong theme never flashes; it follows `prefers-color-scheme` until the shopper picks
   a theme with `ThemeToggle`, and the pick is stored in `localStorage` key `nakshatra_theme`
   (`src/theme.ts` holds the same logic for the app).
-- **The header has little spare width.** The language picker and theme toggle share a compact
-  `header-prefs` group. At 1280 px the Customer nav fits on one line in every language, with about
-  12 px to spare in French, 27 px in German and 32 px in Spanish; `expectNavOnOneLine` in the
-  Spanish test and the newer locale tests (`app.spec.ts`) fails if it wraps. The Admin nav already
-  takes two lines, and three in German and French. Check `fr`, `de` and `es` before adding a header
-  control or lengthening a nav label.
+- **Header tabs are icons.** Each `NAV` entry in `Layout.tsx` has an emoji `icon`; the translated label
+  is kept in a visually hidden span and the `title` tooltip, so it stays the link's accessible name
+  (tests use `toHaveAccessibleName`). The language picker (a flag button) and theme toggle share a
+  compact `header-prefs` group. `expectNavOnOneLine` in the Spanish test and the newer locale tests
+  (`app.spec.ts`) checks that the Customer nav stays on one line at 1280 px. Below 640 px the nav takes
+  its own row.
 - **Dialogs and drawers** use `ModalDialog` (`src/components/ModalDialog.tsx`), a native `<dialog>`
   opened with `showModal()`: the page behind it is inert, `Escape` or a backdrop click closes it,
   and focus returns to the element that opened it.
@@ -139,7 +139,8 @@ The app uses a lightweight, zero-dependency i18n layer built on plain React cont
 | `src/i18n/locales/hi.json` | Hindi catalog |
 | `src/i18n/locales/it.json` | Italian catalog |
 | `src/i18n/locales/zh.json` | Simplified Chinese catalog |
-| `src/components/LanguageSwitcher.tsx` | `<select>` in the header; its "Language" label is visually hidden (`sr-only`) because the select already shows the language name |
+| `src/components/LanguageSwitcher.tsx` | Flag button in the header (named "Language: <name>") that opens a menu of flags with the native language names; Escape or a click outside closes it |
+| `src/components/LanguageFlag.tsx` | Inline SVG flag per locale (SVG rather than flag emoji, which Windows shows as letters) |
 
 - Selected locale is persisted in `localStorage` key `nakshatra_locale`.
 - English is bundled with the app; every other catalog is a separate chunk that downloads the first time its

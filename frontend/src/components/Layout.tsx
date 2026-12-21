@@ -10,22 +10,22 @@ import CompareTray from './CompareTray';
 import { useLocale } from '../i18n/LocaleContext';
 import type { Persona } from '../api/client';
 
-interface NavItem { key: string; labelKey: string; to: string; allow: Persona[]; }
+interface NavItem { key: string; icon: string; labelKey: string; to: string; allow: Persona[]; }
 const NAV: NavItem[] = [
-  { key: 'home',             labelKey: 'nav.home',           to: '/',               allow: ['Customer','Vendor','Admin','FulfillmentAgent'] },
-  { key: 'search',           labelKey: 'nav.search',         to: '/search',         allow: ['Customer','Admin'] },
-  { key: 'cart',             labelKey: 'nav.cart',           to: '/cart',           allow: ['Customer','Admin'] },
-  { key: 'wishlist',         labelKey: 'nav.wishlist',       to: '/wishlist',       allow: ['Customer','Admin'] },
-  { key: 'orders',           labelKey: 'nav.orders',         to: '/orders',         allow: ['Customer','Vendor','Admin','FulfillmentAgent'] },
-  { key: 'addresses',        labelKey: 'nav.addresses',      to: '/addresses',      allow: ['Customer','Admin'] },
-  { key: 'billing',          labelKey: 'nav.billing',        to: '/billing',        allow: ['Customer','Vendor','Admin'] },
-  { key: 'fulfillment',      labelKey: 'nav.fulfillment',    to: '/fulfillment',    allow: ['FulfillmentAgent','Admin'] },
-  { key: 'inventory',        labelKey: 'nav.inventory',      to: '/inventory',      allow: ['Vendor','Admin'] },
-  { key: 'notifications',    labelKey: 'nav.notifications',  to: '/notifications',  allow: ['Customer','Vendor','Admin','FulfillmentAgent'] },
-  { key: 'products-setup',   labelKey: 'nav.setup.products', to: '/setup/products', allow: ['Vendor','Admin'] },
-  { key: 'vendors-setup',    labelKey: 'nav.setup.vendors',  to: '/setup/vendors',  allow: ['Admin'] },
-  { key: 'users-setup',      labelKey: 'nav.setup.users',    to: '/setup/users',    allow: ['Admin'] },
-  { key: 'coupons-setup',    labelKey: 'nav.setup.coupons',  to: '/setup/coupons',  allow: ['Admin'] },
+  { key: 'home',             icon: '🏠', labelKey: 'nav.home',           to: '/',               allow: ['Customer','Vendor','Admin','FulfillmentAgent'] },
+  { key: 'search',           icon: '🔍', labelKey: 'nav.search',         to: '/search',         allow: ['Customer','Admin'] },
+  { key: 'cart',             icon: '🛒', labelKey: 'nav.cart',           to: '/cart',           allow: ['Customer','Admin'] },
+  { key: 'wishlist',         icon: '❤️', labelKey: 'nav.wishlist',       to: '/wishlist',       allow: ['Customer','Admin'] },
+  { key: 'orders',           icon: '📦', labelKey: 'nav.orders',         to: '/orders',         allow: ['Customer','Vendor','Admin','FulfillmentAgent'] },
+  { key: 'addresses',        icon: '📍', labelKey: 'nav.addresses',      to: '/addresses',      allow: ['Customer','Admin'] },
+  { key: 'billing',          icon: '🧾', labelKey: 'nav.billing',        to: '/billing',        allow: ['Customer','Vendor','Admin'] },
+  { key: 'fulfillment',      icon: '🚚', labelKey: 'nav.fulfillment',    to: '/fulfillment',    allow: ['FulfillmentAgent','Admin'] },
+  { key: 'inventory',        icon: '📋', labelKey: 'nav.inventory',      to: '/inventory',      allow: ['Vendor','Admin'] },
+  { key: 'notifications',    icon: '🔔', labelKey: 'nav.notifications',  to: '/notifications',  allow: ['Customer','Vendor','Admin','FulfillmentAgent'] },
+  { key: 'products-setup',   icon: '🛍️', labelKey: 'nav.setup.products', to: '/setup/products', allow: ['Vendor','Admin'] },
+  { key: 'vendors-setup',    icon: '🏪', labelKey: 'nav.setup.vendors',  to: '/setup/vendors',  allow: ['Admin'] },
+  { key: 'users-setup',      icon: '👥', labelKey: 'nav.setup.users',    to: '/setup/users',    allow: ['Admin'] },
+  { key: 'coupons-setup',    icon: '🎟️', labelKey: 'nav.setup.coupons',  to: '/setup/coupons',  allow: ['Admin'] },
 ];
 
 export default function Layout() {
@@ -60,8 +60,10 @@ export default function Layout() {
                   className={({ isActive }) => isActive ? 'nav-link active' : 'nav-link'}
                   data-testid={`nav-${n.key}`}
                   aria-describedby={count > 0 ? countId : undefined}
+                  title={t(n.labelKey)}
                 >
-                  {t(n.labelKey)}
+                  <span className="nav-icon" aria-hidden="true">{n.icon}</span>
+                  <span className="sr-only">{t(n.labelKey)}</span>
                 </NavLink>
                 {count > 0 && (
                   <>
