@@ -86,6 +86,9 @@ button:disabled { opacity: .55; cursor: not-allowed; }
 .skip-link:focus { left: 0; }
 
 .app-shell { display: flex; flex-direction: column; min-height: 100vh; }
+.demo-banner { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px 12px; padding: 6px 16px; background: var(--accent); color: var(--on-accent); font-size: 0.85rem; text-align: center; }
+.demo-reset { background: transparent; color: inherit; border: 1px solid currentColor; border-radius: var(--radius-sm); padding: 2px 10px; font: inherit; cursor: pointer; }
+.demo-reset:hover { background: var(--ink); color: var(--on-ink); border-color: var(--ink); }
 .app-header { display: flex; align-items: center; gap: var(--space); padding: 10px 24px; background: var(--header-bg); color: #eee; flex-wrap: wrap; box-shadow: var(--shadow-md); }
 .header-brand { font-size: 1.3rem; font-weight: bold; color: var(--accent); }
 nav { display: flex; gap: 6px; flex: 1; flex-wrap: wrap; }

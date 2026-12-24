@@ -17,6 +17,10 @@ Open http://localhost:5173
 ## Environment Variables
 
 - `VITE_API_BASE_URL` — Backend API base URL (default: `http://localhost:5000`)
+- `VITE_DEMO_MODE` — set to `true` to run without a backend: `src/api/demo.ts` answers every API
+  call in the browser from sample data (mirroring the backend seed) and keeps changes in local
+  storage. The GitHub Pages build turns it on when no `VITE_API_BASE_URL` is configured. Add any
+  new endpoint in `src/api/client.ts` to `demo.ts` too, or it fails in the live demo.
 
 ## Running Tests
 
@@ -25,7 +29,9 @@ npx playwright install --with-deps chromium
 npm run test:e2e
 ```
 
-The e2e tests mock every `/api/*` call, so no backend is needed:
+The e2e tests mock every `/api/*` call, so no backend is needed. The `demo` Playwright project
+(`e2e/demo.spec.ts`) instead starts a second dev server on port 5174 with `VITE_DEMO_MODE=true`
+and checks the GitHub Pages demo end to end without any mocks:
 
 - `e2e/helpers.ts` holds the fixtures, the persona injectors and `mockAllApis(page)`. The address
   book, wish list and coupon mocks (`mockAddressBook`, `mockWishList`, `mockCoupons`) keep state

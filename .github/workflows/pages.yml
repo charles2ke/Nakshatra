@@ -51,6 +51,9 @@ jobs:
         env:
           BASE_PATH: /${{ github.event.repository.name }}/
           VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+          # With no public gateway configured, serve sample data from the browser instead
+          # of calling http://localhost:5000, which fails for every visitor.
+          VITE_DEMO_MODE: ${{ vars.VITE_API_BASE_URL == '' && 'true' || 'false' }}
       # GitHub Pages has no SPA rewrite rule; serving index.html as the 404
       # page keeps client-side routes such as /search working on reload.
       - run: cp dist/index.html dist/404.html

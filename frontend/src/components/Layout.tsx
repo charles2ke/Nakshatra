@@ -7,7 +7,9 @@ import PersonaSwitcher from './PersonaSwitcher';
 import LanguageSwitcher from './LanguageSwitcher';
 import ThemeToggle from './ThemeToggle';
 import CompareTray from './CompareTray';
+import DemoBanner from './DemoBanner';
 import { useLocale } from '../i18n/LocaleContext';
+import { DEMO_MODE } from '../api/client';
 import type { Persona } from '../api/client';
 
 interface NavItem { key: string; icon: string; labelKey: string; to: string; allow: Persona[]; }
@@ -47,6 +49,7 @@ export default function Layout() {
   return (
     <div className={showCompareTray ? 'app-shell has-compare-tray' : 'app-shell'}>
       <a className="skip-link" href="#main-content" data-testid="skip-link" onClick={focusMainContent}>{t('a11y.skipToContent')}</a>
+      {DEMO_MODE && <DemoBanner />}
       <header className="app-header" data-testid="app-header">
         <div className="header-brand">🌟 {t('brand')}</div>
         <nav data-testid="main-nav" aria-label={t('a11y.mainNav')}>
