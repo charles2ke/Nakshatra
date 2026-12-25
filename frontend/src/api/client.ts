@@ -1,6 +1,12 @@
 const BASE = (import.meta.env.VITE_API_BASE_URL as string) || 'http://localhost:5000';
+/**
+ * Built with `VITE_DEMO_MODE=true` (as the GitHub Pages site is when no gateway is configured), the portal
+ * answers every call in the browser from sample data instead of calling the gateway.
+ */
+export const DEMO_MODE = import.meta.env.VITE_DEMO_MODE === 'true';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  if (DEMO_MODE) return (await import('./demo')).demoRequest<T>(path, init);
   const res = await fetch(`${BASE}${path}`, {
     headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
     ...init,

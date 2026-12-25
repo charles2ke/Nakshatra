@@ -5,7 +5,9 @@ gateway, plus a React + TypeScript portal for customers, vendors, admins and ful
 
 🌐 **Live portal: https://charles2ke.github.io/Nakshatra/** — the React portal published to
 GitHub Pages by [`.github/workflows/pages.yml`](.github/workflows/pages.yml). It is the frontend
-only; set the `VITE_API_BASE_URL` repository variable to a reachable gateway for live data.
+only, so it runs in **demo mode**: sample products, users and orders are served from the
+browser and changes are kept in local storage. Set the `VITE_API_BASE_URL` repository variable
+to a reachable gateway for live data.
 
 📐 **[Architecture & system design](docs/architecture.md)** — diagrams, service catalog, event
 flows and design trade-offs.
@@ -247,4 +249,6 @@ https://charles2ke.github.io/Nakshatra/.
 - `BASE_PATH` sets the Vite base so assets and routes resolve under `/Nakshatra/`.
 - `index.html` is copied to `404.html` so client-side routes survive a reload.
 - Set the `VITE_API_BASE_URL` repository variable to point the published portal at a
-  publicly reachable gateway; without it the portal falls back to `http://localhost:5000`.
+  publicly reachable gateway. Without it the build sets `VITE_DEMO_MODE=true`, so the portal
+  answers every API call in the browser from sample data (`frontend/src/api/demo.ts`) and shows
+  a demo banner with a **Reset demo data** button.

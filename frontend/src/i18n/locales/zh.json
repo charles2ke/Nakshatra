@@ -1,5 +1,7 @@
 {
   "brand": "Nakshatra",
+  "demo.notice": "演示模式：示例数据保存在此浏览器中，不会产生真实订单或付款。在右上角选择一个用户来体验各个角色。",
+  "demo.reset": "重置演示数据",
   "a11y.skipToContent": "跳至主要内容",
   "theme.dark": "深色模式",
   "a11y.mainNav": "主导航",

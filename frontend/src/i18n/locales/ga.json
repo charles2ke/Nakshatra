@@ -1,5 +1,7 @@
 {
   "brand": "Nakshatra",
+  "demo.notice": "Mód taispeána: sonraí samplacha sa bhrabhsálaí seo, gan orduithe ná íocaíochtaí fíora. Roghnaigh úsáideoir ag barr ar dheis chun gach pearsa a thriail.",
+  "demo.reset": "Athshocraigh na sonraí taispeána",
   "a11y.skipToContent": "Léim go dtí an príomhábhar",
   "theme.dark": "Mód dorcha",
   "a11y.mainNav": "Príomhnascleanúint",

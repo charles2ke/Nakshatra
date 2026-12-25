@@ -1,5 +1,7 @@
 {
   "brand": "Nakshatra",
+  "demo.notice": "Modalità demo: dati di esempio salvati in questo browser, nessun ordine o pagamento reale. Scegli un utente in alto a destra per provare ogni profilo.",
+  "demo.reset": "Reimposta i dati demo",
   "a11y.skipToContent": "Vai al contenuto principale",
   "theme.dark": "Modalità scura",
   "a11y.mainNav": "Navigazione principale",

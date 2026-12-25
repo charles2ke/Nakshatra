@@ -1,5 +1,7 @@
 {
   "brand": "Nakshatra",
+  "demo.notice": "Demo mode: sample data kept in this browser, no real orders or payments. Pick a user at the top right to try each persona.",
+  "demo.reset": "Reset demo data",
   "a11y.skipToContent": "Skip to main content",
   "theme.dark": "Dark mode",
   "a11y.mainNav": "Main navigation",
