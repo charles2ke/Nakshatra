@@ -25,7 +25,7 @@ interface SalesPoint { date: string; units: number }
 interface StoredInventory extends Omit<InventoryItem, 'available'> { salesHistory: SalesPoint[] }
 interface StoredReview extends Omit<Review, 'votedHelpful' | 'helpfulCount'> { voters: string[] }
 interface StoredOrder extends Order { history: StatusHistory[] }
-interface StoredWishEntry { productId: string; name: string; priceWhenAdded: number; addedAt: string }
+interface StoredWishEntry { productId: string; name: string; priceWhenAdded: number; currencyWhenAdded?: string; addedAt: string }
 interface StoredCart { items: CartItem[]; savedForLater: CartItem[] }
 
 interface DemoState {
@@ -138,7 +138,7 @@ function seedState(): DemoState {
     ],
     stockAlerts: [],
     carts: { [CUSTOMER]: { items: [{ productId: 'prod-mug', name: 'Helio Thermal Mug', price: 18.75, quantity: 1, currency: 'USD' }], savedForLater: [] } },
-    wishLists: { [CUSTOMER]: [{ productId: 'prod-chair', name: 'Helio Ergonomic Chair', priceWhenAdded: 379, addedAt: iso(now - 14 * DAY) }] },
+    wishLists: { [CUSTOMER]: [{ productId: 'prod-chair', name: 'Helio Ergonomic Chair', priceWhenAdded: 379, currencyWhenAdded: 'USD', addedAt: iso(now - 14 * DAY) }] },
     addresses: [
       { id: 'address-home', userId: CUSTOMER, fullName: 'Asha Customer', line1: '221 Orion Avenue', line2: 'Apt 4B', city: 'Seattle', state: 'WA', postalCode: '98101', country: 'USA', phone: '+1-206-555-0101', isDefault: true, createdAt: iso(now - 60 * DAY) },
       { id: 'address-work', userId: CUSTOMER, fullName: 'Asha Customer', line1: '500 Pike Street', line2: 'Floor 9', city: 'Seattle', state: 'WA', postalCode: '98104', country: 'USA', phone: '', isDefault: false, createdAt: iso(now - 30 * DAY) },
@@ -234,9 +234,24 @@ function setStatus(order: StoredOrder, status: OrderStatus, note_: string, at = 
   order.history.push({ status, timestamp: iso(at), note: note_ });
 }
 
+function notifyIfRestocked(s: DemoState, product: Product, previousStock: number) {
+  if (previousStock > 0 || product.stock <= 0) return;
+  s.stockAlerts.filter(a => a.productId === product.id).forEach(a => {
+    s.notifications.push(note({
+      userId: a.userId, title: 'Back in stock', body: `${product.name} is back in stock.`,
+      reference: product.id, topic: 'products.back-in-stock',
+    }));
+  });
+  s.stockAlerts = s.stockAlerts.filter(a => a.productId !== product.id);
+}
+
 function syncStock(s: DemoState, productId: string, delta: number) {
   const product = findProduct(s, productId);
-  if (product) product.stock = Math.max(0, product.stock + delta);
+  if (product) {
+    const previousStock = product.stock;
+    product.stock = Math.max(0, product.stock + delta);
+    notifyIfRestocked(s, product, previousStock);
+  }
   const item = s.inventory.find(i => i.productId === productId);
   if (item) { item.onHand = Math.max(0, item.onHand + delta); item.updatedAt = iso(Date.now()); }
 }
@@ -398,6 +413,7 @@ function advanceShipment(s: DemoState, orderId: string, now = Date.now()): Shipm
 
 function refund(s: DemoState, orderId: string) {
   s.payments.filter(p => p.orderId === orderId && p.status === 'Captured').forEach(p => { p.status = 'Refunded'; });
+  s.invoices.filter(i => i.orderId === orderId).forEach(i => { i.paid = false; });
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -420,7 +436,8 @@ function wishListView(s: DemoState, userId: string) {
     const product = findProduct(s, e.productId);
     return {
       ...e, price: product?.price ?? null, currency: product?.currency ?? null, stock: product?.stock ?? null,
-      imageUrl: product?.imageUrl ?? '', priceDropped: !!product && product.price < e.priceWhenAdded,
+      imageUrl: product?.imageUrl ?? '', priceDropped: !!product && !!e.currencyWhenAdded?.trim()
+        && e.currencyWhenAdded.toUpperCase() === product.currency.toUpperCase() && product.price < e.priceWhenAdded,
     };
   });
   return { id: userId, userId, items };
@@ -638,6 +655,7 @@ on('PUT', 'products/:id', (s, { body }, [id]) => {
   Object.assign(product, { ...body, id, averageRating: product.averageRating, reviewCount: product.reviewCount });
   const item = s.inventory.find(i => i.productId === id);
   if (item && product.stock !== stockBefore) item.onHand = product.stock;
+  notifyIfRestocked(s, product, stockBefore);
   return product;
 });
 on('DELETE', 'products/:id', (s, _r, [id]) => {
@@ -784,7 +802,7 @@ on('GET', 'wishlist/:userId', (s, _r, [userId]) => wishListView(s, userId));
 on('POST', 'wishlist/:userId/items', (s, { body }, [userId]) => {
   const product = requireProduct(s, body?.productId);
   const list = (s.wishLists[userId] ??= []);
-  if (!list.some(e => e.productId === product.id)) list.push({ productId: product.id, name: product.name, priceWhenAdded: product.price, addedAt: iso(Date.now()) });
+  if (!list.some(e => e.productId === product.id)) list.push({ productId: product.id, name: product.name, priceWhenAdded: product.price, currencyWhenAdded: product.currency, addedAt: iso(Date.now()) });
   return wishListView(s, userId);
 });
 on('DELETE', 'wishlist/:userId/items/:productId', (s, _r, [userId, productId]) => {
@@ -832,6 +850,7 @@ on('POST', 'orders/:id/cancel', (s, _r, [id]) => {
     const shipment = s.shipments.find(x => x.orderId === id);
     if (shipment) { shipment.status = 'Cancelled'; shipment.updatedAt = iso(Date.now()); }
     refund(s, id);
+    trace(s, order, 'Exception', 'Order cancelled.', Date.now(), 'nakshatra.com', 'order-service');
     s.notifications.push(note({ userId: order.userId, title: 'Order cancelled', body: 'Your order was cancelled and any payment refunded.', reference: id, topic: 'order.status' }));
   }
   return orderView(order);
@@ -922,6 +941,7 @@ on('POST', 'inventory/:productId/adjust', (s, { body }, [productId]) => {
   if (!Number.isInteger(delta) || delta === 0) fail(400, 'The adjustment must be a whole number other than zero.');
   if (item.onHand + delta < item.reserved) fail(409, 'On-hand stock cannot drop below the reserved quantity.');
   syncStock(s, productId, delta);
+  if (delta > 0) item.onOrder = Math.max(0, item.onOrder - delta);
   return inventoryView(item);
 });
 on('POST', 'inventory/:productId/replenish', (s, { body }, [productId]) => {
