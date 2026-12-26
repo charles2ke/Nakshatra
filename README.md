@@ -73,13 +73,15 @@ The portal keeps one navigation shell and swaps the visible pages per persona
 
 | Persona | Pages available |
 |---------|-----------------|
-| **Customer** | Home, Search, Cart, Wish List, Checkout, Orders, Addresses, Billing, Notifications |
-| **Vendor** | Home, Orders, Billing, Inventory & demand planning, Products setup, Notifications |
+| **Customer** | Home, My Profile, Search, Cart, Wish List, Checkout, Orders, Addresses, Billing, Notifications |
+| **Vendor** | Home, My Profile, Orders, Billing, Inventory & demand planning, Products setup, Notifications |
 | **Admin** | Everything, including vendor, user and coupon setup |
-| **FulfillmentAgent** | Home, Orders, Fulfillment board (shipments and incoming returns), Notifications |
+| **FulfillmentAgent** | Home, My Profile, Orders, Fulfillment board (shipments and incoming returns), Notifications |
 
 Selecting a user from the header switcher stores the persona locally; picking *Sign out* clears it.
 Restricted routes render an "access restricted" message instead of failing.
+*My Profile* (`/profile`) shows the signed-in user's details and groups every section their persona can reach
+(shopping, orders & payments, account, selling, operations, administration).
 
 Customers can cancel their own orders, and admins any order, until it ships. Cancelling returns the
 reserved stock, refunds a captured payment and stops the shipment. Checkout reports stock-outs
