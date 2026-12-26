@@ -21,6 +21,7 @@
   "nav.setup.coupons": "কুপন সেটআপ",
   "nav.wishlist": "উইশ লিস্ট",
   "nav.addresses": "ঠিকানা",
+  "nav.profile": "আমার প্রোফাইল",
   "home.title": "নক্ষত্র শপ",
   "home.searchPlaceholder": "পণ্য খুঁজুন…",
   "home.searchBtn": "খুঁজুন",
@@ -492,5 +493,17 @@
   "fbt.include": "{name} অন্তর্ভুক্ত করুন",
   "fbt.total": "মোট দাম: {total}",
   "fbt.addAll": "সব {count}টি আইটেম কার্টে যোগ করুন",
-  "fbt.addSelected": "বেছে নেওয়া {count}টি আইটেম কার্টে যোগ করুন"
+  "fbt.addSelected": "বেছে নেওয়া {count}টি আইটেম কার্টে যোগ করুন",
+  "profile.title": "আমার প্রোফাইল",
+  "profile.memberSince": "{date} থেকে সদস্য",
+  "profile.group.shopping": "কেনাকাটা",
+  "profile.group.orders": "অর্ডার ও পেমেন্ট",
+  "profile.group.account": "অ্যাকাউন্ট",
+  "profile.group.selling": "বিক্রি",
+  "profile.group.operations": "পরিচালনা",
+  "profile.group.admin": "প্রশাসন",
+  "profile.persona.Customer": "গ্রাহক",
+  "profile.persona.Vendor": "বিক্রেতা",
+  "profile.persona.Admin": "অ্যাডমিন",
+  "profile.persona.FulfillmentAgent": "ফুলফিলমেন্ট এজেন্ট"
 }

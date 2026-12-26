@@ -21,6 +21,7 @@
   "nav.setup.coupons": "Configurar cupones",
   "nav.wishlist": "Lista de deseos",
   "nav.addresses": "Direcciones",
+  "nav.profile": "Mi perfil",
   "home.title": "Tienda Nakshatra",
   "home.searchPlaceholder": "Buscar productos…",
   "home.searchBtn": "Buscar",
@@ -492,5 +493,17 @@
   "fbt.include": "Incluir {name}",
   "fbt.total": "Precio total: {total}",
   "fbt.addAll": "Añadir los {count} al carrito",
-  "fbt.addSelected": "Añadir {count} seleccionados al carrito"
+  "fbt.addSelected": "Añadir {count} seleccionados al carrito",
+  "profile.title": "Mi perfil",
+  "profile.memberSince": "Miembro desde {date}",
+  "profile.group.shopping": "Compras",
+  "profile.group.orders": "Pedidos y pagos",
+  "profile.group.account": "Cuenta",
+  "profile.group.selling": "Ventas",
+  "profile.group.operations": "Operaciones",
+  "profile.group.admin": "Administración",
+  "profile.persona.Customer": "Cliente",
+  "profile.persona.Vendor": "Vendedor",
+  "profile.persona.Admin": "Administrador",
+  "profile.persona.FulfillmentAgent": "Agente de logística"
 }

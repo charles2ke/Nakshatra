@@ -15,6 +15,7 @@ import type { Persona } from '../api/client';
 interface NavItem { key: string; icon: string; labelKey: string; to: string; allow: Persona[]; }
 const NAV: NavItem[] = [
   { key: 'home',             icon: '🏠', labelKey: 'nav.home',           to: '/',               allow: ['Customer','Vendor','Admin','FulfillmentAgent'] },
+  { key: 'profile',          icon: '👤', labelKey: 'nav.profile',        to: '/profile',        allow: ['Customer','Vendor','Admin','FulfillmentAgent'] },
   { key: 'search',           icon: '🔍', labelKey: 'nav.search',         to: '/search',         allow: ['Customer','Admin'] },
   { key: 'cart',             icon: '🛒', labelKey: 'nav.cart',           to: '/cart',           allow: ['Customer','Admin'] },
   { key: 'wishlist',         icon: '❤️', labelKey: 'nav.wishlist',       to: '/wishlist',       allow: ['Customer','Admin'] },

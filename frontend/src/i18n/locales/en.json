@@ -21,6 +21,7 @@
   "nav.setup.coupons": "Coupons Setup",
   "nav.wishlist": "Wish List",
   "nav.addresses": "Addresses",
+  "nav.profile": "My Profile",
   "home.title": "Nakshatra Shop",
   "home.searchPlaceholder": "Search products…",
   "home.searchBtn": "Search",
@@ -492,5 +493,17 @@
   "fbt.include": "Include {name}",
   "fbt.total": "Total price: {total}",
   "fbt.addAll": "Add all {count} to cart",
-  "fbt.addSelected": "Add {count} selected to cart"
+  "fbt.addSelected": "Add {count} selected to cart",
+  "profile.title": "My Profile",
+  "profile.memberSince": "Member since {date}",
+  "profile.group.shopping": "Shopping",
+  "profile.group.orders": "Orders & payments",
+  "profile.group.account": "Account",
+  "profile.group.selling": "Selling",
+  "profile.group.operations": "Operations",
+  "profile.group.admin": "Administration",
+  "profile.persona.Customer": "Customer",
+  "profile.persona.Vendor": "Vendor",
+  "profile.persona.Admin": "Admin",
+  "profile.persona.FulfillmentAgent": "Fulfillment agent"
 }

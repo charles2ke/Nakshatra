@@ -21,6 +21,7 @@
   "nav.setup.coupons": "कूपन सेटअप",
   "nav.wishlist": "विश लिस्ट",
   "nav.addresses": "पते",
+  "nav.profile": "मेरी प्रोफ़ाइल",
   "home.title": "नक्षत्र शॉप",
   "home.searchPlaceholder": "उत्पाद खोजें…",
   "home.searchBtn": "खोजें",
@@ -492,5 +493,17 @@
   "fbt.include": "{name} शामिल करें",
   "fbt.total": "कुल कीमत: {total}",
   "fbt.addAll": "सभी {count} कार्ट में जोड़ें",
-  "fbt.addSelected": "चुने गए {count} कार्ट में जोड़ें"
+  "fbt.addSelected": "चुने गए {count} कार्ट में जोड़ें",
+  "profile.title": "मेरी प्रोफ़ाइल",
+  "profile.memberSince": "{date} से सदस्य",
+  "profile.group.shopping": "खरीदारी",
+  "profile.group.orders": "ऑर्डर और भुगतान",
+  "profile.group.account": "खाता",
+  "profile.group.selling": "बिक्री",
+  "profile.group.operations": "संचालन",
+  "profile.group.admin": "प्रशासन",
+  "profile.persona.Customer": "ग्राहक",
+  "profile.persona.Vendor": "विक्रेता",
+  "profile.persona.Admin": "व्यवस्थापक",
+  "profile.persona.FulfillmentAgent": "पूर्ति एजेंट"
 }

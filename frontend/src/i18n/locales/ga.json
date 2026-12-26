@@ -21,6 +21,7 @@
   "nav.setup.coupons": "Socrú cúpón",
   "nav.wishlist": "Liosta Mianta",
   "nav.addresses": "Seoltaí",
+  "nav.profile": "Mo Phróifíl",
   "home.title": "Siopa Nakshatra",
   "home.searchPlaceholder": "Cuardaigh táirgí…",
   "home.searchBtn": "Cuardaigh",
@@ -492,5 +493,17 @@
   "fbt.include": "Cuir {name} san áireamh",
   "fbt.total": "Praghas iomlán: {total}",
   "fbt.addAll": "Cuir iad go léir sa chairt ({count})",
-  "fbt.addSelected": "Cuir gach earra roghnaithe sa chairt ({count})"
+  "fbt.addSelected": "Cuir gach earra roghnaithe sa chairt ({count})",
+  "profile.title": "Mo Phróifíl",
+  "profile.memberSince": "Ball ó {date}",
+  "profile.group.shopping": "Siopadóireacht",
+  "profile.group.orders": "Orduithe agus íocaíochtaí",
+  "profile.group.account": "Cuntas",
+  "profile.group.selling": "Díol",
+  "profile.group.operations": "Oibríochtaí",
+  "profile.group.admin": "Riarachán",
+  "profile.persona.Customer": "Custaiméir",
+  "profile.persona.Vendor": "Díoltóir",
+  "profile.persona.Admin": "Riarthóir",
+  "profile.persona.FulfillmentAgent": "Gníomhaire comhlíonta"
 }

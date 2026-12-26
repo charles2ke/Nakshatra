@@ -18,6 +18,7 @@ import SetupCouponsPage from './pages/setup/SetupCouponsPage';
 import WishlistPage from './pages/WishlistPage';
 import AddressesPage from './pages/AddressesPage';
 import ComparePage from './pages/ComparePage';
+import ProfilePage from './pages/ProfilePage';
 import ProtectedRoute from './components/ProtectedRoute';
 import MiniCartProvider from './components/MiniCartProvider';
 import CompareProvider from './components/CompareProvider';
@@ -35,6 +36,7 @@ export default function App() {
             <Route path="search" element={<SearchPage />} />
             <Route path="product/:id" element={<ProductPage />} />
             <Route path="compare" element={<ComparePage />} />
+            <Route path="profile" element={<ProtectedRoute allow={['Customer','Vendor','Admin','FulfillmentAgent']}><ProfilePage /></ProtectedRoute>} />
             <Route path="cart" element={<ProtectedRoute allow={['Customer','Admin']}><CartPage /></ProtectedRoute>} />
             <Route path="checkout" element={<ProtectedRoute allow={['Customer','Admin']}><CheckoutPage /></ProtectedRoute>} />
             <Route path="wishlist" element={<ProtectedRoute allow={['Customer','Admin']}><WishlistPage /></ProtectedRoute>} />

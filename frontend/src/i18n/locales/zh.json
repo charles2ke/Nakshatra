@@ -21,6 +21,7 @@
   "nav.setup.coupons": "优惠券管理",
   "nav.wishlist": "心愿单",
   "nav.addresses": "收货地址",
+  "nav.profile": "我的资料",
   "home.title": "Nakshatra 商城",
   "home.searchPlaceholder": "搜索商品……",
   "home.searchBtn": "搜索",
@@ -492,5 +493,17 @@
   "fbt.include": "选择“{name}”",
   "fbt.total": "总价：{total}",
   "fbt.addAll": "将全部 {count} 件商品加入购物车",
-  "fbt.addSelected": "将所选 {count} 件商品加入购物车"
+  "fbt.addSelected": "将所选 {count} 件商品加入购物车",
+  "profile.title": "我的资料",
+  "profile.memberSince": "注册于 {date}",
+  "profile.group.shopping": "购物",
+  "profile.group.orders": "订单与付款",
+  "profile.group.account": "账户",
+  "profile.group.selling": "销售",
+  "profile.group.operations": "运营",
+  "profile.group.admin": "管理",
+  "profile.persona.Customer": "顾客",
+  "profile.persona.Vendor": "商家",
+  "profile.persona.Admin": "管理员",
+  "profile.persona.FulfillmentAgent": "履约专员"
 }

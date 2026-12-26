@@ -21,6 +21,7 @@
   "nav.setup.coupons": "Gutscheinverwaltung",
   "nav.wishlist": "Wunschliste",
   "nav.addresses": "Adressen",
+  "nav.profile": "Mein Profil",
   "home.title": "Nakshatra-Shop",
   "home.searchPlaceholder": "Produkte suchen…",
   "home.searchBtn": "Suchen",
@@ -492,5 +493,17 @@
   "fbt.include": "{name} einbeziehen",
   "fbt.total": "Gesamtpreis: {total}",
   "fbt.addAll": "Alle {count} Artikel in den Warenkorb",
-  "fbt.addSelected": "Auswahl ({count}) in den Warenkorb"
+  "fbt.addSelected": "Auswahl ({count}) in den Warenkorb",
+  "profile.title": "Mein Profil",
+  "profile.memberSince": "Mitglied seit {date}",
+  "profile.group.shopping": "Einkaufen",
+  "profile.group.orders": "Bestellungen & Zahlungen",
+  "profile.group.account": "Konto",
+  "profile.group.selling": "Verkauf",
+  "profile.group.operations": "Betrieb",
+  "profile.group.admin": "Verwaltung",
+  "profile.persona.Customer": "Kunde",
+  "profile.persona.Vendor": "Händler",
+  "profile.persona.Admin": "Administrator",
+  "profile.persona.FulfillmentAgent": "Versandmitarbeiter"
 }

@@ -818,3 +818,39 @@ test('fulfillment shows why an advance was refused and hides it for cancelled sh
   await expect(page.locator('[data-testid="fulfillment-error"]')).toHaveText('This order was cancelled and must not be shipped.');
   await page.screenshot({ path: ss('fulfillment-advance-refused') });
 });
+
+test('profile page shows the user and groups their sections by persona', async ({ page }) => {
+  await mockAllApis(page);
+  await injectCustomerPersona(page);
+  await page.goto('/');
+  await expect(page.getByTestId('nav-profile')).toHaveAccessibleName('My Profile');
+  await expectNavOnOneLine(page);
+  await page.getByTestId('nav-profile').click();
+  await expect(page).toHaveURL(/\/profile$/);
+  await expect(page.getByTestId('profile-name')).toHaveText('Alice Kumar');
+  await expect(page.getByTestId('profile-persona')).toHaveText('Customer');
+  await expect(page.getByTestId('profile-email')).toHaveText('alice@test.com');
+  await expect(page.getByTestId('profile-since')).toContainText('Member since');
+  for (const group of ['shopping', 'orders', 'account']) await expect(page.getByTestId(`profile-group-${group}`)).toBeVisible();
+  for (const group of ['selling', 'operations', 'admin']) await expect(page.getByTestId(`profile-group-${group}`)).toHaveCount(0);
+  await expect(page.getByTestId('profile-link-cart-count')).toHaveText('1');
+  await expect(page.getByTestId('profile-link-notifications-count')).toBeVisible();
+  await page.screenshot({ path: ss('profile-customer'), animations: 'disabled' });
+
+  await page.getByTestId('profile-link-addresses').click();
+  await expect(page).toHaveURL(/\/addresses$/);
+  await expect(page.getByTestId('addresses-page')).toBeVisible();
+
+  await setPersonaAndReload(page, { id: 'u3', name: 'Charlie Admin', persona: 'Admin' });
+  await page.goto('/profile');
+  await expect(page.getByTestId('profile-name')).toHaveText('Charlie Admin');
+  for (const group of ['shopping', 'orders', 'account', 'selling', 'operations', 'admin']) await expect(page.getByTestId(`profile-group-${group}`)).toBeVisible();
+  await expect(page.getByTestId('profile-link-users-setup')).toHaveAttribute('href', '/setup/users');
+
+  await setPersonaAndReload(page, { id: 'u4', name: 'Dave Fulfillment', persona: 'FulfillmentAgent' });
+  await page.goto('/profile');
+  await expect(page.getByTestId('profile-persona')).toHaveText('Fulfillment agent');
+  await expect(page.getByTestId('profile-group-operations')).toBeVisible();
+  await expect(page.getByTestId('profile-group-shopping')).toHaveCount(0);
+  await expect(page.getByTestId('profile-link-billing')).toHaveCount(0);
+});
