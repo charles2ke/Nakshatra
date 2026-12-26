@@ -558,7 +558,7 @@ a.fbt-name:hover { text-decoration: underline; }
 
 .profile-card { display: flex; align-items: center; gap: 16px; padding: 16px; margin-bottom: var(--space); background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow-sm); }
 .profile-avatar { display: grid; place-items: center; flex: none; width: 64px; height: 64px; border-radius: 50%; background: var(--header-bg); color: var(--accent); font-size: 1.8rem; font-weight: 700; }
-.profile-details { display: grid; gap: 4px; justify-items: start; }
+.profile-details { display: grid; gap: 4px; justify-items: start; min-width: 0; overflow-wrap: anywhere; }
 .profile-details h2 { margin: 0; font-size: 1.25rem; }
 .profile-details .persona-badge { margin-left: 0; }
 .profile-since { color: var(--text-soft); font-size: 0.9rem; }

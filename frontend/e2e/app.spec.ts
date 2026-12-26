@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { mockAllApis, injectCustomerPersona, injectAdminPersona, injectFulfillmentPersona, setPersonaAndReload, CART, NOTIFICATIONS, ORDER, PRODUCTS, SHIPMENTS } from './helpers';
+import { mockAllApis, injectPersona, injectCustomerPersona, injectAdminPersona, injectFulfillmentPersona, setPersonaAndReload, CART, NOTIFICATIONS, ORDER, PRODUCTS, SHIPMENTS, USERS } from './helpers';
 import fs from 'fs';
 import path from 'path';
 
@@ -822,6 +822,16 @@ test('fulfillment shows why an advance was refused and hides it for cancelled sh
 test('profile page shows the user and groups their sections by persona', async ({ page }) => {
   await mockAllApis(page);
   await injectCustomerPersona(page);
+  let releaseAdmin!: () => void;
+  let releaseFulfillment!: () => void;
+  const adminPending = new Promise<void>(resolve => { releaseAdmin = resolve; });
+  const fulfillmentPending = new Promise<void>(resolve => { releaseFulfillment = resolve; });
+  await page.route(/\/api\/users\/(u1|u3|u4)$/, async route => {
+    const user = USERS.find(u => route.request().url().endsWith(`/${u.id}`))!;
+    if (user.id === 'u3') await adminPending;
+    if (user.id === 'u4') await fulfillmentPending;
+    await route.fulfill({ json: user });
+  });
   await page.goto('/');
   await expect(page.getByTestId('nav-profile')).toHaveAccessibleName('My Profile');
   await expectNavOnOneLine(page);
@@ -841,16 +851,44 @@ test('profile page shows the user and groups their sections by persona', async (
   await expect(page).toHaveURL(/\/addresses$/);
   await expect(page.getByTestId('addresses-page')).toBeVisible();
 
-  await setPersonaAndReload(page, { id: 'u3', name: 'Charlie Admin', persona: 'Admin' });
   await page.goto('/profile');
+  await expect(page.getByTestId('profile-email')).toHaveText('alice@test.com');
+  await page.getByTestId('persona-switcher-btn').click();
+  await page.getByTestId('persona-option-u3').click();
   await expect(page.getByTestId('profile-name')).toHaveText('Charlie Admin');
+  await expect(page.getByTestId('profile-email')).toHaveCount(0);
+  releaseAdmin();
+  await expect(page.getByTestId('profile-email')).toHaveText('charlie@test.com');
   for (const group of ['shopping', 'orders', 'account', 'selling', 'operations', 'admin']) await expect(page.getByTestId(`profile-group-${group}`)).toBeVisible();
   await expect(page.getByTestId('profile-link-users-setup')).toHaveAttribute('href', '/setup/users');
 
-  await setPersonaAndReload(page, { id: 'u4', name: 'Dave Fulfillment', persona: 'FulfillmentAgent' });
-  await page.goto('/profile');
+  await page.getByTestId('persona-switcher-btn').click();
+  await page.getByTestId('persona-option-u4').click();
   await expect(page.getByTestId('profile-persona')).toHaveText('Fulfillment agent');
+  await expect(page.getByTestId('profile-email')).toHaveCount(0);
+  releaseFulfillment();
+  await expect(page.getByTestId('profile-email')).toHaveText('dave@test.com');
   await expect(page.getByTestId('profile-group-operations')).toBeVisible();
   await expect(page.getByTestId('profile-group-shopping')).toHaveCount(0);
   await expect(page.getByTestId('profile-link-billing')).toHaveCount(0);
+});
+
+test('profile wraps long details on mobile', async ({ page }, testInfo) => {
+  const name = 'N'.repeat(100);
+  const email = `${'a'.repeat(60)}@example.com`;
+  await mockAllApis(page);
+  await injectPersona(page, { id: 'u1', name, persona: 'Customer' });
+  await page.route('**/api/users/u1', route => route.fulfill({ json: { ...USERS[0], name, email } }));
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.goto('/profile');
+  await expect(page.getByTestId('profile-name')).toHaveText(name);
+  await expect(page.getByTestId('profile-email')).toHaveText(email);
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    for (const id of ['profile-name', 'profile-email']) {
+      expect(await page.getByTestId(id).evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    }
+  }
+  await page.screenshot({ path: testInfo.outputPath('profile-mobile.png'), animations: 'disabled' });
 });
