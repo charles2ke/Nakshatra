@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Json;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using MongoDB.Driver;
 using Nakshatra.Shared.Caching;
@@ -199,6 +200,12 @@ public static class ServiceDefaults
 
         if (fallbacks.Count > 0)
         {
+            if (app.Environment.IsProduction())
+            {
+                throw new InvalidOperationException(
+                    $"Production service {serviceName} cannot start with in-process fallbacks for {string.Join(", ", fallbacks)}. Configure shared infrastructure before starting the service.");
+            }
+
             logger.LogWarning(
                 "{Service} started with in-process fallbacks for {Fallbacks}. State is not shared between instances, so run a single replica until the shared infrastructure is configured.",
                 serviceName, string.Join(", ", fallbacks));
