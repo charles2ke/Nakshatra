@@ -11,6 +11,10 @@ public sealed class ProductionConfigurationTests
     {
         var builder = WebApplication.CreateBuilder();
         builder.Environment.EnvironmentName = Environments.Production;
+        // CreateBuilder imports the process environment, so blank any settings a developer has exported.
+        builder.Configuration["Mongo:ConnectionString"] = string.Empty;
+        builder.Configuration["Redis:ConnectionString"] = string.Empty;
+        builder.Configuration["Kafka:BootstrapServers"] = string.Empty;
         builder.Services.AddNakshatraInfrastructure(builder.Configuration);
         using var app = builder.Build();
 
