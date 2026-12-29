@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Nakshatra.Shared.Models;
 
 namespace Nakshatra.Payment.Service;
@@ -12,7 +13,20 @@ public record PaymentRequest(
     string? CardHolder,
     string? Expiry,
     string? Cvv,
-    string? PaymentMethodToken = null);
+    string? PaymentMethodToken = null,
+    string? GiftCardCode = null,
+    decimal? GiftCardAmount = null)
+{
+    /// <summary>
+    /// Provider customer the token is attached to, which providers require to charge it again for a
+    /// subscription. Set from the subscription, never from a request body.
+    /// </summary>
+    [JsonIgnore]
+    public string? PaymentCustomerId { get; init; }
+
+    // Records print every property; keep card data, tokens and gift card codes out of logs.
+    public override string ToString() => $"{nameof(PaymentRequest)} {OrderId}";
+}
 
 public record GatewayResult(bool Approved, string MaskedInstrument, string FailureReason, string ProviderReference = "");
 
@@ -32,6 +46,18 @@ public static class PaymentGateway
         if (method != PaymentMethod.Card)
         {
             return new GatewayResult(true, $"{method} account", string.Empty);
+        }
+
+        // A saved card is charged by its token; the merchant never sees the number, so there is none to check.
+        if (string.IsNullOrWhiteSpace(request.CardNumber) && !string.IsNullOrWhiteSpace(request.PaymentMethodToken))
+        {
+            var last4 = request.PaymentMethodToken.StartsWith(TokenPrefix, StringComparison.Ordinal)
+                ? request.PaymentMethodToken[TokenPrefix.Length..].Split('_')[0]
+                : string.Empty;
+            var instrument = last4.Length > 0 ? $"**** **** **** {last4}" : "Card on file";
+            return last4 == DeclinedOnFileLast4
+                ? new GatewayResult(false, instrument, "Card was declined by the issuer.")
+                : new GatewayResult(true, instrument, string.Empty);
         }
 
         var digits = new string((request.CardNumber ?? string.Empty).Where(char.IsDigit).ToArray());

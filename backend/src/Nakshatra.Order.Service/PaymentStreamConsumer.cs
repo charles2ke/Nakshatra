@@ -80,6 +80,14 @@ public class PaymentStreamConsumer : EventConsumerBackgroundService
             return;
         }
 
+        // Nobody is there to retry a failed renewal, so it is cancelled and the subscription paused.
+        var billing = scopedServices.GetRequiredService<SubscriptionBilling>();
+        if (order.SubscriptionId.Length > 0 && payment.Status == PaymentStatus.Failed)
+        {
+            await billing.PaymentFailedAsync(order, payment.FailureReason, ct);
+            return;
+        }
+
         var (status, note) = payment.Status switch
         {
             PaymentStatus.Captured => (OrderStatus.Paid, $"Payment {payment.Id} captured."),

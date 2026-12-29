@@ -84,7 +84,7 @@ public static partial class Coupons
         IDocumentRepository<Coupon> repo,
         string code,
         decimal subtotal,
-        string currency,
+        CheckoutMoney money,
         CancellationToken ct)
     {
         var coupon = ValidateCode(code) is null ? await repo.GetAsync(code, ct) : null;
@@ -98,14 +98,15 @@ public static partial class Coupons
             return new CouponEvaluation(code, 0, $"Coupon '{code}' has expired.");
         }
 
-        if (subtotal < coupon.MinSubtotal)
+        var minSubtotal = money.FromBase(coupon.MinSubtotal);
+        if (subtotal < minSubtotal)
         {
-            return new CouponEvaluation(code, 0, $"Coupon '{code}' needs a subtotal of at least {coupon.MinSubtotal:0.00} {currency}.");
+            return new CouponEvaluation(code, 0, $"Coupon '{code}' needs a subtotal of at least {minSubtotal:0.00} {money.Currency}.");
         }
 
         var discount = coupon.Kind == CouponKind.Percent
-            ? Math.Round(subtotal * coupon.Value / 100m, 2)
-            : Math.Min(coupon.Value, subtotal);
+            ? Math.Round(subtotal * coupon.Value / 100m, money.Decimals)
+            : Math.Min(money.FromBase(coupon.Value), subtotal);
         return new CouponEvaluation(code, discount, null);
     }
 }
@@ -117,17 +118,20 @@ public record PriceBreakdown(
     decimal Discount,
     decimal ShippingFee,
     decimal GiftWrapFee,
-    decimal Tax,
+    TaxResult Taxes,
     decimal Total,
-    DateTime EstimatedDelivery);
+    DateTime EstimatedDelivery)
+{
+    public decimal Tax => Taxes.Total;
+}
 
 /// <summary>
 /// Checkout pricing: coupon discount, delivery speed fee (standard shipping is free above a threshold),
-/// optional gift wrap and sales tax on the discounted subtotal.
+/// optional gift wrap and the taxes of the destination. Fees are configured in US dollars and converted
+/// when the order's lines are (see <see cref="CheckoutMoney"/>).
 /// </summary>
-public class OrderPricing(IConfiguration configuration)
+public class OrderPricing(IConfiguration configuration, TaxCalculator taxes)
 {
-    public const decimal TaxRate = 0.08m;
     public const decimal GiftWrapPrice = 3.99m;
     public const decimal StandardShippingFee = 4.99m;
     public const decimal ExpeditedShippingFee = 9.99m;
@@ -135,11 +139,11 @@ public class OrderPricing(IConfiguration configuration)
 
     public decimal FreeShippingThreshold { get; } = configuration.GetValue("Shipping:FreeShippingThreshold", 35m);
 
-    public decimal ShippingFee(DeliverySpeed speed, decimal discountedSubtotal) => speed switch
+    public decimal ShippingFee(DeliverySpeed speed, decimal discountedSubtotal, CheckoutMoney money) => speed switch
     {
-        DeliverySpeed.Expedited => ExpeditedShippingFee,
-        DeliverySpeed.OneDay => OneDayShippingFee,
-        _ => discountedSubtotal >= FreeShippingThreshold ? 0m : StandardShippingFee
+        DeliverySpeed.Expedited => money.FromBase(ExpeditedShippingFee),
+        DeliverySpeed.OneDay => money.FromBase(OneDayShippingFee),
+        _ => discountedSubtotal >= money.FromBase(FreeShippingThreshold) ? 0m : money.FromBase(StandardShippingFee)
     };
 
     public static DateTime EstimatedDelivery(DeliverySpeed speed, DateTime now) => now.Date.AddDays(speed switch
@@ -149,17 +153,18 @@ public class OrderPricing(IConfiguration configuration)
         _ => 5
     });
 
-    public IReadOnlyList<DeliveryOption> Options(decimal discountedSubtotal, DateTime now) =>
+    public IReadOnlyList<DeliveryOption> Options(decimal discountedSubtotal, CheckoutMoney money, DateTime now) =>
         Enum.GetValues<DeliverySpeed>()
-            .Select(speed => new DeliveryOption(speed, ShippingFee(speed, discountedSubtotal), EstimatedDelivery(speed, now)))
+            .Select(speed => new DeliveryOption(speed, ShippingFee(speed, discountedSubtotal, money), EstimatedDelivery(speed, now)))
             .ToList();
 
-    public PriceBreakdown Price(decimal subtotal, decimal discount, DeliverySpeed speed, bool giftWrap, DateTime now)
+    public PriceBreakdown Price(
+        decimal subtotal, decimal discount, DeliverySpeed speed, bool giftWrap, CheckoutMoney money, string? country, string? region, DateTime now)
     {
         var discounted = subtotal - discount;
-        var shipping = ShippingFee(speed, discounted);
-        var giftWrapFee = giftWrap ? GiftWrapPrice : 0m;
-        var tax = Math.Round(discounted * TaxRate, 2);
-        return new PriceBreakdown(subtotal, discount, shipping, giftWrapFee, tax, discounted + shipping + giftWrapFee + tax, EstimatedDelivery(speed, now));
+        var shipping = ShippingFee(speed, discounted, money);
+        var giftWrapFee = giftWrap ? money.FromBase(GiftWrapPrice) : 0m;
+        var tax = taxes.Calculate(country, region, discounted, shipping + giftWrapFee, money.Decimals);
+        return new PriceBreakdown(subtotal, discount, shipping, giftWrapFee, tax, discounted + shipping + giftWrapFee + tax.Total, EstimatedDelivery(speed, now));
     }
 }

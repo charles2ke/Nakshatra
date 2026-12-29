@@ -135,7 +135,11 @@ public static class OrderSnapshot
             Name = item.Name,
             Price = item.Price,
             Currency = item.Currency,
-            Quantity = item.Quantity
+            Quantity = item.Quantity,
+            VendorId = item.VendorId,
+            OriginalPrice = item.OriginalPrice,
+            OriginalCurrency = item.OriginalCurrency,
+            ExchangeRate = item.ExchangeRate
         }).ToList(),
         Subtotal = order.Subtotal,
         Tax = order.Tax,
@@ -159,7 +163,18 @@ public static class OrderSnapshot
         GiftWrapFee = order.GiftWrapFee,
         GiftMessage = order.GiftMessage,
         BuyNow = order.BuyNow,
-        ReturnReason = order.ReturnReason
+        ReturnReason = order.ReturnReason,
+        TaxLines = order.TaxLines.Select(line => new TaxLine
+        {
+            Name = line.Name,
+            Jurisdiction = line.Jurisdiction,
+            Rate = line.Rate,
+            TaxableAmount = line.TaxableAmount,
+            Amount = line.Amount
+        }).ToList(),
+        TaxCountry = order.TaxCountry,
+        TaxRegion = order.TaxRegion,
+        SubscriptionId = order.SubscriptionId
     };
 }
 

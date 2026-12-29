@@ -8,18 +8,24 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddNakshatraInfrastructure(builder.Configuration);
 builder.Services.AddHttpClient<CatalogClient>();
 builder.Services.AddSingleton<OrderPricing>();
+builder.Services.AddSingleton<TaxCalculator>();
+builder.Services.AddSingleton<CurrencyConverter>();
+builder.Services.AddScoped<OrderCheckout>();
+builder.Services.AddSingleton<SubscriptionOptions>();
+builder.Services.AddScoped<SubscriptionBilling>();
 builder.Services.AddHostedService<PaymentStreamConsumer>();
+builder.Services.AddHostedService<SubscriptionWorker>();
 
 var app = builder.Build();
+// Bad exchange rates stop the service at start-up instead of failing the first checkout.
+app.Services.GetRequiredService<CurrencyConverter>();
 app.UseNakshatraDefaults("order-service");
 
 // Prices a checkout without placing it: item subtotal, coupon, delivery options, gift wrap and tax.
 // An invalid coupon is reported in the quote rather than failing it, so the shopper can fix the code.
 app.MapPost("/api/orders/quote", async (
     CreateOrderRequest request,
-    IDocumentRepository<Coupon> coupons,
-    CatalogClient catalog,
-    OrderPricing pricing,
+    OrderCheckout checkout,
     CancellationToken ct) =>
 {
     if (ValidateCheckout(request, requireUser: false) is { } invalid)
@@ -27,24 +33,16 @@ app.MapPost("/api/orders/quote", async (
         return invalid;
     }
 
-    var (items, currency, lookupError) = await PriceLinesAsync(request.Items, catalog, ct);
-    if (lookupError is not null)
+    var (priced, failure) = await checkout.PriceAsync(request, DateTime.UtcNow, ct);
+    if (priced is null)
     {
-        return lookupError;
+        return failure!.ToResult();
     }
 
-    var subtotal = items.Sum(i => i.Price * i.Quantity);
-    var coupon = string.IsNullOrWhiteSpace(request.CouponCode)
-        ? null
-        : await Coupons.EvaluateAsync(coupons, Coupons.Normalize(request.CouponCode), subtotal, currency, ct);
-    var discount = coupon?.Discount ?? 0m;
-    var speed = request.DeliverySpeed ?? DeliverySpeed.Standard;
-    var now = DateTime.UtcNow;
-    var price = pricing.Price(subtotal, discount, speed, request.GiftWrap, now);
-
+    var (price, coupon) = (priced.Price, priced.Coupon);
     return Results.Ok(new
     {
-        items,
+        priced.Items,
         price.Subtotal,
         price.Discount,
         couponCode = coupon is { Applied: true } ? coupon.Code : string.Empty,
@@ -52,14 +50,24 @@ app.MapPost("/api/orders/quote", async (
         price.ShippingFee,
         price.GiftWrapFee,
         price.Tax,
+        taxLines = price.Taxes.Lines,
+        taxCountry = price.Taxes.Country,
+        taxRegion = price.Taxes.Region,
         price.Total,
-        currency,
-        deliverySpeed = speed,
+        priced.Money.Currency,
+        deliverySpeed = priced.Speed,
         price.EstimatedDelivery,
-        deliveryOptions = pricing.Options(subtotal - discount, now),
-        pricing.FreeShippingThreshold
+        priced.DeliveryOptions,
+        priced.FreeShippingThreshold
     });
 });
+
+// Currencies a checkout can be charged in, with the configured units per US dollar.
+app.MapGet("/api/orders/currencies", (CurrencyConverter converter) => Results.Ok(new
+{
+    baseCurrency = CurrencyConverter.BaseCurrency,
+    converter.Rates
+}));
 
 // Lets the portal show progress towards free shipping from the cart, before there is a quote.
 app.MapGet("/api/orders/shipping-policy", (OrderPricing pricing) => Results.Ok(new
@@ -71,11 +79,7 @@ app.MapGet("/api/orders/shipping-policy", (OrderPricing pricing) => Results.Ok(n
 // Orders are persisted in MongoDB and streamed to Kafka for fulfillment, billing and analytics.
 app.MapPost("/api/orders", async (
     CreateOrderRequest request,
-    IDocumentRepository<Order> repo,
-    IDocumentRepository<Coupon> coupons,
-    CatalogClient catalog,
-    OrderPricing pricing,
-    IEventPublisher publisher,
+    OrderCheckout checkout,
     CancellationToken ct) =>
 {
     if (ValidateCheckout(request, requireUser: true) is { } invalid)
@@ -83,85 +87,8 @@ app.MapPost("/api/orders", async (
         return invalid;
     }
 
-    var (items, currency, lookupError) = await PriceLinesAsync(request.Items, catalog, ct);
-    if (lookupError is not null)
-    {
-        return lookupError;
-    }
-
-    var order = new Order
-    {
-        UserId = request.UserId!,
-        Items = items,
-        Currency = currency,
-        ShippingAddress = request.ShippingAddress ?? string.Empty,
-        DeliverySpeed = request.DeliverySpeed ?? DeliverySpeed.Standard,
-        GiftWrap = request.GiftWrap,
-        GiftMessage = request.GiftMessage?.Trim() ?? string.Empty,
-        BuyNow = request.BuyNow
-    };
-
-    order.Subtotal = order.Items.Sum(i => i.Price * i.Quantity);
-    if (!string.IsNullOrWhiteSpace(request.CouponCode))
-    {
-        var coupon = await Coupons.EvaluateAsync(coupons, Coupons.Normalize(request.CouponCode), order.Subtotal, order.Currency, ct);
-        if (!coupon.Applied)
-        {
-            return Results.BadRequest(new { error = coupon.Error });
-        }
-
-        order.CouponCode = coupon.Code;
-        order.Discount = coupon.Discount;
-    }
-
-    var price = pricing.Price(order.Subtotal, order.Discount, order.DeliverySpeed, order.GiftWrap, order.CreatedAt);
-    order.ShippingFee = price.ShippingFee;
-    order.GiftWrapFee = price.GiftWrapFee;
-    order.Tax = price.Tax;
-    order.Total = price.Total;
-    order.EstimatedDelivery = price.EstimatedDelivery;
-    order.Status = OrderStatus.AwaitingPayment;
-    order.History.Add(new OrderStatusChange { Status = OrderStatus.Created, Note = "Order created." });
-    order.History.Add(new OrderStatusChange { Status = OrderStatus.AwaitingPayment, Note = "Awaiting payment authorization." });
-
-    // Reserve before persisting so an order is never accepted for stock that does not exist.
-    var reserved = new List<CartItem>();
-    foreach (var item in order.Items)
-    {
-        var reservation = await catalog.ReserveStockAsync(item.ProductId, item.Quantity, ct);
-        if (!reservation.Succeeded)
-        {
-            await catalog.ReleaseStockAsync(reserved);
-            return reservation.Status switch
-            {
-                StockReservationStatus.InsufficientStock => Results.Conflict(new
-                {
-                    error = reservation.Available > 0
-                        ? $"Only {reservation.Available} of '{item.Name}' left in stock."
-                        : $"'{item.Name}' is out of stock.",
-                    productId = item.ProductId,
-                    available = reservation.Available
-                }),
-                StockReservationStatus.ProductNotFound => Results.BadRequest(new { error = $"Product '{item.ProductId}' was not found." }),
-                _ => Results.Json(new { error = "Stock could not be reserved right now. Please try again." }, statusCode: StatusCodes.Status503ServiceUnavailable)
-            };
-        }
-
-        reserved.Add(item);
-    }
-
-    try
-    {
-        await repo.UpsertAsync(order, ct);
-    }
-    catch
-    {
-        await catalog.ReleaseStockAsync(reserved);
-        throw;
-    }
-
-    await publisher.PublishAsync(Topics.OrdersCreated, order.Id, order, ct);
-    return Results.Created($"/api/orders/{order.Id}", order);
+    var (order, failure) = await checkout.PlaceAsync(request, subscription: null, ct);
+    return order is null ? failure!.ToResult() : Results.Created($"/api/orders/{order.Id}", order);
 });
 
 app.MapGet("/api/orders", async (IDocumentRepository<Order> repo, CancellationToken ct) =>
@@ -374,43 +301,14 @@ static IResult? ValidateCheckout(CreateOrderRequest request, bool requireUser)
         return Results.BadRequest(new { error = $"Unknown delivery speed '{speed}'." });
     }
 
+    if ((request.Country?.Length ?? 0) > MaxPlaceLength || (request.Region?.Length ?? 0) > MaxPlaceLength)
+    {
+        return Results.BadRequest(new { error = $"The country and region must be at most {MaxPlaceLength} characters." });
+    }
+
     return request.GiftMessage?.Trim().Length > MaxGiftMessageLength
         ? Results.BadRequest(new { error = $"Gift messages must be at most {MaxGiftMessageLength} characters." })
         : null;
-}
-
-// Prices each line from the catalog; the client's prices are never trusted. Fees and coupon values
-// are plain amounts in the order's currency, so every line must be priced in that one currency.
-static async Task<(List<CartItem> Items, string Currency, IResult? Error)> PriceLinesAsync(List<CreateOrderLine> lines, CatalogClient catalog, CancellationToken ct)
-{
-    var items = new List<CartItem>();
-    foreach (var line in lines)
-    {
-        var lookup = await catalog.LookupProductAsync(line.ProductId, ct);
-        if (lookup.Status == ProductLookupStatus.Unavailable)
-        {
-            return (items, string.Empty, Results.Json(new { error = "The catalog could not be reached right now. Please try again." }, statusCode: StatusCodes.Status503ServiceUnavailable));
-        }
-
-        if (lookup.Product is not { } product)
-        {
-            return (items, string.Empty, Results.BadRequest(new { error = $"Product '{line.ProductId}' was not found." }));
-        }
-
-        items.Add(new CartItem
-        {
-            ProductId = product.Id,
-            Name = product.Name,
-            Price = product.Price,
-            Currency = product.Currency,
-            Quantity = line.Quantity
-        });
-    }
-
-    var currencies = items.Select(i => i.Currency).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-    return currencies.Count > 1
-        ? (items, string.Empty, Results.BadRequest(new { error = $"Items priced in different currencies ({string.Join(", ", currencies)}) cannot be ordered together." }))
-        : (items, currencies.FirstOrDefault() ?? "USD", null);
 }
 
 public record CreateOrderLine(string ProductId, int Quantity);
@@ -423,11 +321,15 @@ public record CreateOrderRequest(
     DeliverySpeed? DeliverySpeed = null,
     bool GiftWrap = false,
     string? GiftMessage = null,
-    bool BuyNow = false);
+    bool BuyNow = false,
+    string? Currency = null,
+    string? Country = null,
+    string? Region = null);
 
 public record UpdateOrderStatusRequest(string Status, string? Note);
 
 public partial class Program
 {
     private const int MaxGiftMessageLength = 250;
+    private const int MaxPlaceLength = 100;
 }

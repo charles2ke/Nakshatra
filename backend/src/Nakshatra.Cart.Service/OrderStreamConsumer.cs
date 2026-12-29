@@ -23,7 +23,13 @@ public class OrderStreamConsumer : EventConsumerBackgroundService
     protected override async Task HandleAsync(EventEnvelope envelope, IServiceProvider scopedServices, CancellationToken ct)
     {
         var order = envelope.As<Order>();
-        if (order is null || order.BuyNow || string.IsNullOrWhiteSpace(order.UserId))
+        if (order is null || string.IsNullOrWhiteSpace(order.UserId))
+        {
+            return;
+        }
+
+        await scopedServices.GetRequiredService<CheckoutRecovery>().OrderPlacedAsync(order, DateTime.UtcNow, ct);
+        if (order.BuyNow)
         {
             return;
         }

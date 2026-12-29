@@ -23,11 +23,20 @@ public static class PaymentRefunds
         IDocumentRepository<Shared.Models.Payment> repo,
         IEventPublisher publisher,
         IPaymentProvider provider,
+        GiftCardLedger giftCards,
         CancellationToken ct = default)
     {
         if (payment.Status != PaymentStatus.Captured)
         {
             return new RefundOutcome(RefundStatus.NotRefundable, "Only captured payments can be refunded.");
+        }
+
+        if (payment.Provider == OrderPayments.GiftCardProvider)
+        {
+            return await giftCards.GiveBackAsync(
+                payment.ProviderReference, GiftCardEntryKind.Refunded, payment.Amount, payment.OrderId, payment.Id, ct)
+                ? await CompleteAsync(payment, repo, publisher, ct)
+                : new RefundOutcome(RefundStatus.ProviderFailed, "The gift card no longer exists.");
         }
 
         if (!string.IsNullOrWhiteSpace(payment.Provider) && !string.Equals(payment.Provider, provider.Name, StringComparison.OrdinalIgnoreCase))
@@ -43,6 +52,12 @@ public static class PaymentRefunds
             return new RefundOutcome(RefundStatus.ProviderFailed, refund.FailureReason);
         }
 
+        return await CompleteAsync(payment, repo, publisher, ct);
+    }
+
+    private static async Task<RefundOutcome> CompleteAsync(
+        Shared.Models.Payment payment, IDocumentRepository<Shared.Models.Payment> repo, IEventPublisher publisher, CancellationToken ct)
+    {
         payment.Status = PaymentStatus.Refunded;
         await repo.UpsertAsync(payment, ct);
         await publisher.PublishAsync(Topics.PaymentsCompleted, payment.OrderId, payment, ct);
@@ -79,10 +94,11 @@ public class RefundOnCancellationConsumer : EventConsumerBackgroundService
         var repo = scopedServices.GetRequiredService<IDocumentRepository<Shared.Models.Payment>>();
         var publisher = scopedServices.GetRequiredService<IEventPublisher>();
         var provider = scopedServices.GetRequiredService<IPaymentProvider>();
+        var giftCards = scopedServices.GetRequiredService<GiftCardLedger>();
 
         foreach (var payment in await repo.FindAsync(p => p.OrderId == order.Id && p.Status == PaymentStatus.Captured, ct))
         {
-            var outcome = await PaymentRefunds.RefundAsync(payment, repo, publisher, provider, ct);
+            var outcome = await PaymentRefunds.RefundAsync(payment, repo, publisher, provider, giftCards, ct);
             if (outcome.Status != RefundStatus.Refunded)
             {
                 _logger.LogWarning(

@@ -97,6 +97,29 @@ public static class NotificationComposer
                 Topic = envelope.Topic,
                 Channel = NotificationChannel.Email
             },
+            // One reminder per checkout: the id comes from the event, like price drops. The reference is the
+            // portal path that resumes the checkout, which the in-app feed turns into a link.
+            Topics.CheckoutAbandoned => new Notification
+            {
+                Id = GetString(root, "eventId") is { Length: > 0 } checkoutEventId ? checkoutEventId : Guid.NewGuid().ToString("N"),
+                UserId = GetString(root, "userId"),
+                Title = "Your checkout is waiting",
+                Body = $"You left {GetString(root, "summary")} in your checkout. Pick up where you left off: {GetString(root, "resumeUrl")}",
+                Reference = GetString(root, "resumePath"),
+                Topic = envelope.Topic,
+                Channel = NotificationChannel.Email
+            },
+            Topics.SubscriptionPaused => new Notification
+            {
+                Id = GetString(root, "eventId") is { Length: > 0 } pausedEventId ? pausedEventId : Guid.NewGuid().ToString("N"),
+                UserId = GetString(root, "userId"),
+                Title = "Subscription paused",
+                Body = $"Your subscription to {GetString(root, "productName")} could not be charged, so it is paused. Resume it to try again.",
+                Reference = GetString(root, "subscriptionId"),
+                Topic = envelope.Topic,
+                Channel = NotificationChannel.Email,
+                Severity = NotificationSeverity.Warning
+            },
             _ => null
         };
     }
@@ -154,7 +177,9 @@ public class NotificationConsumer : BackgroundService
         Topics.InventoryReplenishmentOrdered,
         Topics.MediaTranscoded,
         Topics.ProductsBackInStock,
-        Topics.WishListPriceDropped
+        Topics.WishListPriceDropped,
+        Topics.CheckoutAbandoned,
+        Topics.SubscriptionPaused
     };
 
     private readonly IEventSubscriber _subscriber;

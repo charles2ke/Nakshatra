@@ -92,6 +92,10 @@ public class StripePaymentProvider : IPaymentProvider
             ["metadata[orderId]"] = request.OrderId,
             ["metadata[userId]"] = request.UserId
         };
+        if (!string.IsNullOrWhiteSpace(request.PaymentCustomerId))
+        {
+            form["customer"] = request.PaymentCustomerId;
+        }
 
         try
         {
