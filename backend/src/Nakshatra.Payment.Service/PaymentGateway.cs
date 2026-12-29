@@ -28,6 +28,11 @@ public record PaymentRequest(
     public override string ToString() => $"{nameof(PaymentRequest)} {OrderId}";
 }
 
+public record SaveCardRequest(string? CardNumber, string? CardHolder, string? Expiry, string? Cvv)
+{
+    public override string ToString() => nameof(SaveCardRequest);
+}
+
 public record GatewayResult(bool Approved, string MaskedInstrument, string FailureReason, string ProviderReference = "");
 
 /// <summary>
@@ -36,6 +41,21 @@ public record GatewayResult(bool Approved, string MaskedInstrument, string Failu
 /// </summary>
 public static class PaymentGateway
 {
+    private const string TokenPrefix = "simcard_";
+    /// <summary>Test card 4000 0000 0000 0341 can be saved, but every later charge is declined.</summary>
+    private const string DeclinedOnFileLast4 = "0341";
+
+    /// <summary>Checks a card and returns a token to charge it with later, as Stripe.js does in the browser.</summary>
+    public static (string? Token, GatewayResult Result) SaveCard(SaveCardRequest request)
+    {
+        var result = Authorize(
+            new PaymentRequest("save-card", string.Empty, 1, null, nameof(PaymentMethod.Card), request.CardNumber, request.CardHolder, request.Expiry, request.Cvv),
+            PaymentMethod.Card);
+        return result.Approved
+            ? ($"{TokenPrefix}{result.MaskedInstrument[^4..]}_{Guid.NewGuid():N}", result)
+            : (null, result);
+    }
+
     public static GatewayResult Authorize(PaymentRequest request, PaymentMethod method)
     {
         if (request.Amount <= 0)

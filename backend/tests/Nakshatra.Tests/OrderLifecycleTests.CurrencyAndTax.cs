@@ -1,0 +1,145 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Nakshatra.Shared;
+using Nakshatra.Shared.Http;
+using Nakshatra.Shared.Models;
+using BillingService = Nakshatra.Billing.Service.ServiceMarker;
+using CatalogService = Nakshatra.Catalog.Service.ServiceMarker;
+using OrderEntity = Nakshatra.Shared.Models.Order;
+
+namespace Nakshatra.Tests;
+
+/// <summary>Paying for mixed-currency carts in one currency, and itemised taxes per destination.</summary>
+public partial class OrderLifecycleTests
+{
+    [Fact]
+    public async Task Mixed_currency_carts_are_quoted_and_ordered_in_the_chosen_currency()
+    {
+        using var catalog = TestHosts.Create<CatalogService>();
+        using var orders = OrderServiceUsing(catalog);
+        using var catalogClient = catalog.CreateClient();
+        using var client = orders.CreateClient();
+        var dollars = await CreateProductAsync(catalogClient, stock: 5);
+        var rupees = await CreateProductAsync(catalogClient, stock: 5, currency: "INR");
+        var checkout = new
+        {
+            userId = $"user-{Guid.NewGuid():N}",
+            items = new[] { new { productId = dollars.Id, quantity = 1 }, new { productId = rupees.Id, quantity = 2 } },
+            currency = "eur",
+            couponCode = "SAVE5",
+            giftWrap = true,
+            deliverySpeed = "Expedited"
+        };
+
+        var quoteResponse = await client.PostAsJsonAsync("/api/orders/quote", checkout);
+        Assert.Equal(HttpStatusCode.OK, quoteResponse.StatusCode);
+        var quote = await quoteResponse.Content.ReadFromJsonAsync<JsonElement>();
+        // 100 USD = 92 EUR; 100 INR = 1.0952… = 1.10 EUR, twice.
+        Assert.Equal("EUR", quote.GetProperty("currency").GetString());
+        Assert.Equal(94.20m, quote.GetProperty("subtotal").GetDecimal());
+        Assert.Equal(4.60m, quote.GetProperty("discount").GetDecimal());
+        Assert.Equal(9.19m, quote.GetProperty("shippingFee").GetDecimal());
+        Assert.Equal(3.67m, quote.GetProperty("giftWrapFee").GetDecimal());
+
+        var response = await client.PostAsJsonAsync("/api/orders", checkout);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var order = (await response.Content.ReadFromJsonAsync<OrderEntity>(ServiceDefaults.JsonOptions))!;
+        Assert.Equal(quote.GetProperty("total").GetDecimal(), order.Total);
+        Assert.Equal(order.Subtotal - order.Discount + order.ShippingFee + order.GiftWrapFee + order.Tax, order.Total);
+        Assert.All(order.Items, i => Assert.Equal("EUR", i.Currency));
+        Assert.Equal((100m, "INR"), (order.Items[1].OriginalPrice, order.Items[1].OriginalCurrency));
+    }
+
+    [Fact]
+    public async Task Yen_totals_have_no_decimals_and_unknown_currencies_are_refused()
+    {
+        using var catalog = TestHosts.Create<CatalogService>();
+        using var orders = OrderServiceUsing(catalog);
+        using var catalogClient = catalog.CreateClient();
+        using var client = orders.CreateClient();
+        var product = await CreateProductAsync(catalogClient, stock: 5);
+
+        async Task<HttpResponseMessage> Quote(string currency) => await client.PostAsJsonAsync("/api/orders/quote", new
+        {
+            items = new[] { new { productId = product.Id, quantity = 1 } },
+            currency,
+            giftWrap = true,
+            country = "JP"
+        });
+
+        var yen = await (await Quote("JPY")).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(15000m, yen.GetProperty("subtotal").GetDecimal());
+        Assert.Equal(599m, yen.GetProperty("giftWrapFee").GetDecimal());
+        Assert.Equal(decimal.Truncate(yen.GetProperty("total").GetDecimal()), yen.GetProperty("total").GetDecimal());
+
+        var unknown = await Quote("XYZ");
+        Assert.Equal(HttpStatusCode.BadRequest, unknown.StatusCode);
+        Assert.Contains("XYZ", await unknown.Content.ReadAsStringAsync());
+    }
+
+    [Theory]
+    // Expedited delivery (9.99) is taxed everywhere but in the US.
+    [InlineData("USA", "California", "Sales tax US-CA 7.25")]
+    [InlineData("US", "OR", "Sales tax US-OR 0.00")]
+    [InlineData("Germany", "", "VAT DE 20.90")]
+    [InlineData("IN", "Karnataka", "CGST IN 9.90|SGST IN-KA 9.90")]
+    [InlineData("IN", "MH", "IGST IN 19.80")]
+    [InlineData("Canada", "Quebec", "GST CA 5.50|QST CA-QC 10.97")]
+    [InlineData("CA", "ON", "HST CA-ON 14.30")]
+    [InlineData("Atlantis", "", "Tax  8.00")]
+    public async Task Checkout_itemises_the_taxes_of_the_destination(string country, string region, string expected)
+    {
+        using var catalog = TestHosts.Create<CatalogService>();
+        using var orders = OrderServiceUsing(catalog);
+        using var catalogClient = catalog.CreateClient();
+        using var client = orders.CreateClient();
+        var product = await CreateProductAsync(catalogClient, stock: 5);
+
+        var response = await client.PostAsJsonAsync("/api/orders", new
+        {
+            userId = $"user-{Guid.NewGuid():N}",
+            items = new[] { new { productId = product.Id, quantity = 1 } },
+            deliverySpeed = "Expedited",
+            country,
+            region
+        });
+
+        var order = (await response.Content.ReadFromJsonAsync<OrderEntity>(ServiceDefaults.JsonOptions))!;
+        Assert.Equal(expected, string.Join('|', order.TaxLines.Select(l => FormattableString.Invariant($"{l.Name} {l.Jurisdiction} {l.Amount:0.00}"))));
+        Assert.Equal(order.TaxLines.Sum(l => l.Amount), order.Tax);
+        Assert.Equal(109.99m + order.Tax, order.Total);
+    }
+
+    [Theory]
+    [InlineData("DE", "", "VAT 19% (DE)")]
+    [InlineData("IN", "KA", "CGST 9% (IN)|SGST 9% (IN-KA)")]
+    public async Task Invoices_itemise_taxes_and_conversions_and_add_up_to_the_total(string country, string region, string taxes)
+    {
+        using var catalog = TestHosts.Create<CatalogService>();
+        using var orders = OrderServiceUsing(catalog);
+        using var billing = TestHosts.Create<BillingService>(s => s.Route<OrderClient>(() => orders.Server.CreateHandler()));
+        using var catalogClient = catalog.CreateClient();
+        using var client = orders.CreateClient();
+        using var billingClient = billing.CreateClient();
+        var dollars = await CreateProductAsync(catalogClient, stock: 5);
+        var rupees = await CreateProductAsync(catalogClient, stock: 5, currency: "INR");
+
+        var response = await client.PostAsJsonAsync("/api/orders", new
+        {
+            userId = $"user-{Guid.NewGuid():N}",
+            items = new[] { new { productId = dollars.Id, quantity = 1 }, new { productId = rupees.Id, quantity = 1 } },
+            currency = "USD",
+            couponCode = "WELCOME10",
+            country,
+            region
+        });
+        var order = (await response.Content.ReadFromJsonAsync<OrderEntity>(ServiceDefaults.JsonOptions))!;
+
+        var invoice = (await billingClient.GetFromJsonAsync<Invoice>($"/api/billing/invoices/{order.Id}", ServiceDefaults.JsonOptions))!;
+        Assert.Equal(order.Total, invoice.Total);
+        Assert.Equal(invoice.Total, invoice.Lines.Sum(l => l.Amount));
+        Assert.Equal(taxes, string.Join('|', invoice.Lines.TakeLast(order.TaxLines.Count).Select(l => l.Description)));
+        Assert.Contains(invoice.Lines, l => l.Description.Contains("100.00 INR each at 0.011905"));
+    }
+}

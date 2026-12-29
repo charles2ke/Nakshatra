@@ -36,6 +36,9 @@ data:
   ReverseProxy__Clusters__inventory__Destinations__d1__Address: "http://inventory:8080"
   ReverseProxy__Clusters__supplychain__Destinations__d1__Address: "http://supplychain:8080"
   ReverseProxy__Clusters__notification__Destinations__d1__Address: "http://notification:8080"
+  ReverseProxy__Clusters__analytics__Destinations__d1__Address: "http://analytics:8080"
+  # Portal address used in emailed links, e.g. to resume an abandoned checkout.
+  Portal__BaseUrl: "https://portal.nakshatra.example"
 ---
 # Placeholder secret. Replace with a sealed secret / external secret store in real environments;
 # never commit real connection strings or tokens.

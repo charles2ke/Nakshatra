@@ -241,6 +241,8 @@ app.MapPost("/api/orders/{id}/return/complete", async (
     return Results.Ok(await OrderReturns.CompleteAsync(repo, returnWorkRepo, publisher, catalog, order, ct));
 });
 
+app.MapSubscriptions();
+
 // Promotion codes applied at checkout.
 app.MapGet("/api/coupons", async (IDocumentRepository<Coupon> repo, CancellationToken ct) =>
     Results.Ok((await repo.ListAsync(ct)).OrderBy(c => c.Id).ToList()));

@@ -185,11 +185,12 @@ public class CheckoutRecovery(
         {
             // The cart can have changed since; the link leads to what is in it now.
             items = Snapshot((await carts.GetAsync(session.UserId, ct))?.Items ?? []);
-            if (items.Count == 0)
-            {
-                await ReplaceAsync(session, session.With(CheckoutStatus.Closed), ct);
-                return;
-            }
+        }
+
+        if (items.Count == 0)
+        {
+            await ReplaceAsync(session, session.With(CheckoutStatus.Closed), ct);
+            return;
         }
 
         // Published before it is marked, so a crash in between repeats the event rather than losing it;

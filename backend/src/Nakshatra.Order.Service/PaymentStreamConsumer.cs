@@ -96,5 +96,9 @@ public class PaymentStreamConsumer : EventConsumerBackgroundService
         };
 
         await OrderStatusUpdater.ApplyAsync(repo, publisher, order, status, note, ct);
+        if (order.SubscriptionId.Length > 0 && status == OrderStatus.Paid)
+        {
+            await billing.PaymentSucceededAsync(order, ct);
+        }
     }
 }

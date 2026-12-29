@@ -266,7 +266,7 @@ public class SubscriptionBilling(
             return true;
         }, ct);
 
-    /// <summary>Resumes billing, at once when the renewal date passed during the pause.</summary>
+    /// <summary>Resumes billing, at once when the renewal date passed during the pause or a charge had failed.</summary>
     public Task<Subscription?> ResumeAsync(string id, DateTime now, CancellationToken ct) =>
         ChangeAsync(id, s =>
         {
@@ -275,14 +275,15 @@ public class SubscriptionBilling(
                 return false;
             }
 
-            s.Status = SubscriptionStatus.Active;
-            s.LastError = string.Empty;
-            if (s.NextBillingAt <= now)
+            // A delivery that could not be charged was cancelled, so resuming orders it again right away.
+            if (s.NextBillingAt <= now || s.LastError.Length > 0)
             {
                 s.AnchorAt = now;
                 s.NextBillingAt = now;
             }
 
+            s.Status = SubscriptionStatus.Active;
+            s.LastError = string.Empty;
             return true;
         }, ct);
 
