@@ -175,9 +175,9 @@ Every service reads configuration from `appsettings.json` and environment variab
 
 | Setting | Purpose |
 |---------|---------|
-| `Mongo__ConnectionString`, `Mongo__Database` | Document store; omitted ⇒ in-memory repository |
-| `Redis__ConnectionString` | Cache; omitted ⇒ in-memory cache |
-| `Kafka__BootstrapServers` | Event bus; omitted ⇒ in-process event bus |
+| `Mongo__ConnectionString`, `Mongo__Database` | Document store; without a connection string, non-Production uses an in-memory repository |
+| `Redis__ConnectionString` | Cache; without it, non-Production uses an in-memory cache |
+| `Kafka__BootstrapServers` | Event bus; without it, non-Production uses an in-process event bus |
 | `Cors__AllowedOrigins__N` | Origins allowed to call the API |
 | `RateLimit__PermitsPerMinute` | Per-IP, per-replica request limit (default 600) |
 | `ReverseProxy__Clusters__*` | Gateway routing targets |
@@ -185,6 +185,13 @@ Every service reads configuration from `appsettings.json` and environment variab
 | `Notifications__Smtp__*` | SMTP email delivery; omitted ⇒ in-app feed only |
 | `Notifications__Twilio__*` | Twilio SMS delivery; omitted ⇒ in-app feed only |
 | `Notifications__Webhook__Url`, `__Token` | Outbound webhook delivery; omitted ⇒ in-app feed only |
+
+Domain services require non-empty `Mongo__ConnectionString`, `Redis__ConnectionString` and
+`Kafka__BootstrapServers` in Production; a missing or whitespace-only value prevents startup.
+`Mongo__Database` is optional and defaults to `nakshatra`. The backend Docker image selects
+Production by default. In non-Production environments, missing infrastructure settings enable
+per-process fallbacks, which are suitable only for a single replica. The startup guard checks
+configuration presence, not whether the infrastructure is reachable.
 
 Address books migrate lazily from the legacy `addresses` collection into one
 `addressbookdocuments` document per user. If legacy data has multiple defaults, the newest
@@ -223,7 +230,7 @@ integration design.
 | Portal loads but every list is empty | The gateway is not reachable. Check `VITE_API_BASE_URL` (default `http://localhost:5000`) and `curl http://localhost:5000/health`. |
 | Navigation only shows *Home* | No user is selected — pick one from the persona switcher in the header. |
 | A page says "access restricted" | The selected persona is not allowed on that route; switch to a persona from the table above. |
-| `docker compose up` fails on Kafka or Mongo | Ports 9092/27017/6379 are already in use locally, or the machine is low on memory. Stop the conflicting services or run individual projects instead — Mongo, Redis and Kafka are optional. |
+| `docker compose up` fails on Kafka or Mongo | Ports 9092/27017/6379 are already in use locally, or the machine is low on memory. Stop the conflicting services or run individual projects in a non-Production environment to use the in-process fallbacks. |
 | `mongo` keeps restarting after pulling a newer version | The `mongo-data` volume was written by MongoDB 7, which MongoDB 9 cannot open. Run `docker compose down -v` to recreate the volumes — this deletes all local data, including uploaded media — or upgrade the data through MongoDB 8 first. Recreate the volumes the same way if Kafka fails to start with a `kafka-data` volume left by the old Bitnami image. |
 | Playwright fails with "browser not installed" | Run `npx playwright install --with-deps chromium` in `frontend/`. |
 | Locale shows English text after switching | The key is missing from that catalog; the app falls back to `en` and logs a one-time `console.warn` with the key name. |

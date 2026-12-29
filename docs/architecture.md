@@ -25,7 +25,7 @@ communicate synchronously over HTTP for reads and asynchronously over Kafka for 
 | Independent deployability | Each service is its own ASP.NET Core minimal-API process, built into its own image from the shared `backend/Dockerfile`. |
 | One entry point for the portal | `Nakshatra.Gateway` (YARP reverse proxy) exposes every `/api/*` route; the portal never calls a service directly. |
 | Loose coupling on the write path | State changes are published as Kafka events; downstream services react without the producer knowing about them. |
-| Runs anywhere, including a laptop | Mongo, Redis and Kafka are optional — when unconfigured, `ServiceDefaults` substitutes in-process implementations so every service still starts and serves traffic. |
+| Runs anywhere, including a laptop | In non-Production environments, `ServiceDefaults` substitutes single-process implementations for unconfigured Mongo, Redis and Kafka. Production domain services require all three settings. |
 | Horizontal scalability | Services are stateless; all state lives in MongoDB, Redis, Kafka or the media volume, so replicas can be added or removed freely. |
 
 ## 2. System context
@@ -435,13 +435,16 @@ These are applied uniformly through `ServiceDefaults.AddNakshatraInfrastructure`
 | Concern | Implementation |
 |---------|----------------|
 | Configuration | `appsettings.json` plus environment variables (`Mongo__…`, `Redis__…`, `Kafka__…`) |
-| Graceful degradation | Missing Mongo/Redis/Kafka configuration falls back to in-memory repository, cache and event bus |
+| Infrastructure configuration | In non-Production, missing Mongo/Redis/Kafka configuration falls back to an in-memory repository, cache and event bus. Production domain services reject missing or whitespace-only `Mongo__ConnectionString`, `Redis__ConnectionString` or `Kafka__BootstrapServers`. The backend image defaults to Production. |
 | Health | `/health` on every service, used by Compose healthchecks and Kubernetes probes |
 | Rate limiting | Fixed-window limiter per client IP, per replica (`RateLimit:PermitsPerMinute`, default 600, rejecting with HTTP 429) |
 | CORS | A single `nakshatra-portal` policy driven by `Cors:AllowedOrigins` |
 | Serialization | Web-style camelCase JSON with string enum converters |
 | Compression | Response compression enabled by default |
 | Portal hardening | nginx sets `X-Content-Type-Options`, `X-Frame-Options` and `Referrer-Policy`; hashed assets are cached immutably |
+
+The Production startup guard checks that the settings are present; it does not check connectivity.
+`Mongo__Database` is optional and defaults to `nakshatra`.
 
 ## 9. Deployment topology
 

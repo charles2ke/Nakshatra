@@ -28,8 +28,8 @@ public static class ServiceDefaults
     };
 
     /// <summary>
-    /// Registers MongoDB, Redis and Kafka infrastructure. Any component without configuration
-    /// falls back to an in-process implementation so the service still starts and serves traffic.
+    /// Registers MongoDB, Redis and Kafka infrastructure. Unconfigured components use in-process
+    /// implementations; UseNakshatraDefaults rejects these fallbacks in Production.
     /// </summary>
     public static IServiceCollection AddNakshatraInfrastructure(this IServiceCollection services, IConfiguration configuration)
     {
@@ -176,7 +176,7 @@ public static class ServiceDefaults
 
     /// <summary>
     /// The in-process cache/store/bus fallbacks are per-instance, so they are only safe for a single
-    /// replica. Log loudly when a service starts without the shared infrastructure configured.
+    /// replica. Reject them in Production and log a warning in other environments.
     /// </summary>
     private static void WarnAboutSingleInstanceFallbacks(WebApplication app, string serviceName)
     {
