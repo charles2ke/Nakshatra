@@ -52,21 +52,28 @@ export function cartCurrencyOf(items: Pick<CartItem, 'currency'>[]) {
 }
 export type OrderStatus = 'Created'|'AwaitingPayment'|'Paid'|'Packed'|'Shipped'|'Delivered'|'Cancelled'|'ReturnRequested'|'Returned';
 export type DeliverySpeed = 'Standard' | 'Expedited' | 'OneDay';
-export interface OrderItem { productId: string; name: string; price: number; quantity: number; }
+export interface OrderItem {
+  productId: string; name: string; price: number; quantity: number; vendorId?: string | null; currency?: string | null;
+  /** The catalog price and the rate applied to it; only set when the line was converted to the order's currency. */
+  originalPrice?: number | null; originalCurrency?: string | null; exchangeRate?: number | null;
+}
+/** One tax charged on an order. `rate` is a fraction; `jurisdiction` is empty for the default rate. */
+export interface TaxLine { name: string; jurisdiction: string; rate: number; taxableAmount: number; amount: number; }
 export interface Order {
   id: string; userId: string; items: OrderItem[]; subtotal: number; tax: number; total: number; currency: string; status: OrderStatus; shippingAddress: string; createdAt: string;
   discount?: number; couponCode?: string; deliverySpeed?: DeliverySpeed; shippingFee?: number; estimatedDelivery?: string | null;
   giftWrap?: boolean; giftWrapFee?: number; giftMessage?: string; buyNow?: boolean; returnReason?: string;
+  taxLines?: TaxLine[]; taxCountry?: string; taxRegion?: string; subscriptionId?: string;
 }
 export interface StatusHistory { status: string; timestamp: string; note: string; }
 export interface OrderStatusResponse { orderId: string; status: string; history: StatusHistory[]; }
 export type ShipmentStatus = 'Pending'|'Packed'|'Shipped'|'Delivered'|'Cancelled';
 export interface Shipment { orderId: string; status: ShipmentStatus; carrier: string; trackingNumber: string; updatedAt: string; }
-export type PaymentMethod = 'Card'|'UPI'|'NetBanking';
+export type PaymentMethod = 'Card'|'UPI'|'NetBanking'|'GiftCard';
 export type PaymentStatus = 'Authorized'|'Captured'|'Failed'|'Refunded';
 export interface Payment { id: string; orderId: string; amount: number; currency: string; status: PaymentStatus; method: PaymentMethod; maskedInstrument: string; createdAt: string; }
 export interface InvoiceLine { description: string; amount: number; }
-export interface Invoice { id: string; orderId: string; userId: string; lines: InvoiceLine[]; subtotal: number; tax: number; total: number; currency: string; issuedAt: string; paid: boolean; }
+export interface Invoice { id: string; orderId: string; userId: string; lines: InvoiceLine[]; subtotal: number; tax: number; total: number; currency: string; issuedAt: string; paid: boolean; taxLines?: TaxLine[]; taxCountry?: string; taxRegion?: string; }
 export interface FacetValue<T> { value: T; count: number; }
 /**
  * How many results each refinement would give. Each facet counts the matches for every other active filter,
@@ -127,6 +134,9 @@ export const saveForLater = (userId: string, productId: string) =>
 export const moveSavedToCart = (userId: string, productId: string) =>
   request<Cart>(`/api/cart/${userId}/saved/${productId}/move-to-cart`, { method: 'POST' });
 export const removeSaved = (userId: string, productId: string) => request<Cart>(`/api/cart/${userId}/saved/${productId}`, { method: 'DELETE' });
+/** Tells the cart service a checkout was opened, so it can remind the shopper once if it is abandoned. */
+export const startCheckout = (userId: string, body: { buyNowProductId?: string; quantity?: number } = {}) =>
+  request<void>(`/api/cart/${userId}/checkout`, { method: 'POST', body: JSON.stringify(body) });
 
 /** A wish list entry with the product's live price and stock; those are null while the catalog is unreachable. */
 export interface WishListEntry {
@@ -207,15 +217,24 @@ export interface CheckoutRequest {
   giftMessage?: string;
   /** Bought straight from the product page, so the cart is left as it is. */
   buyNow?: boolean;
+  /** Currency to pay in. Without it the order keeps its products' currency, which they then have to share. */
+  currency?: string;
+  /** Destination the taxes are worked out for. */
+  country?: string;
+  region?: string;
 }
 export interface DeliveryOption { speed: DeliverySpeed; fee: number; estimatedDelivery: string; }
 export interface CheckoutQuote {
   items: OrderItem[]; subtotal: number; discount: number; couponCode: string; couponError: string | null;
   shippingFee: number; giftWrapFee: number; tax: number; total: number; currency: string;
   deliverySpeed: DeliverySpeed; estimatedDelivery: string; deliveryOptions: DeliveryOption[]; freeShippingThreshold: number;
+  taxLines?: TaxLine[]; taxCountry?: string; taxRegion?: string;
 }
+/** Exchange rates as units per unit of `baseCurrency`. */
+export interface CurrencyRates { baseCurrency: string; rates: Record<string, number>; }
+export const getCurrencies = () => request<CurrencyRates>('/api/orders/currencies');
 export const quoteOrder = (body: CheckoutRequest) => request<CheckoutQuote>('/api/orders/quote', { method: 'POST', body: JSON.stringify(body) });
-/** Standard shipping is free once the subtotal after coupons reaches the threshold; it applies to every currency. */
+/** Standard shipping is free once the subtotal after coupons reaches the threshold. It applies to every currency, except when a checkout converts its prices: then it is a USD amount and converted too. */
 export interface ShippingPolicy { freeShippingThreshold: number; standardShippingFee: number; }
 export const getShippingPolicy = () => request<ShippingPolicy>('/api/orders/shipping-policy');
 export const createOrder = (body: CheckoutRequest & { userId: string; shippingAddress: string }) =>
@@ -244,9 +263,71 @@ export const deleteCoupon = (code: string) => request<void>(`/api/coupons/${enco
 export const getShipments = () => request<Shipment[]>('/api/fulfillment/shipments');
 export const advanceShipment = (orderId: string) => request<Shipment>(`/api/fulfillment/shipments/${orderId}/advance`, { method: 'POST' });
 
-export interface PaymentPayload { orderId: string; userId: string; amount: number; currency: string; method: PaymentMethod; cardNumber?: string; cardHolder?: string; expiry?: string; cvv?: string; }
+export interface CardDetails { cardNumber?: string; cardHolder?: string; expiry?: string; cvv?: string; }
+/** `amount` is always the whole order total; `giftCardAmount` of it comes off the gift card and `method` pays the rest. */
+export interface PaymentPayload extends CardDetails {
+  orderId: string; userId: string; amount: number; currency: string; method: PaymentMethod; giftCardCode?: string; giftCardAmount?: number;
+}
 export const createPayment = (body: PaymentPayload) => request<Payment>('/api/payments', { method: 'POST', body: JSON.stringify(body) });
 export const getPayment = (id: string) => request<Payment>(`/api/payments/${id}`);
+/** Saves a card for automatic charges. Only the simulated provider accepts card data; Stripe needs its own form. */
+export const savePaymentMethod = (body: CardDetails) =>
+  request<{ token: string; maskedInstrument: string }>('/api/payments/methods', { method: 'POST', body: JSON.stringify(body) });
+
+export type GiftCardEntryKind = 'Issued' | 'Redeemed' | 'Reversed' | 'Refunded';
+/** Amounts are signed, so a card's entries add up to its balance. */
+export interface GiftCardEntry { kind: GiftCardEntryKind; amount: number; balanceAfter: number; orderId: string; paymentId: string; at: string; }
+export interface GiftCardBalance { last4: string; currency: string; initialAmount: number; balance: number; entries: GiftCardEntry[]; }
+export interface GiftCard extends GiftCardBalance { id: string; purchaserUserId: string; createdAt: string; }
+export interface GiftCardPurchase extends CardDetails { userId: string; amount: number; currency: string; method: PaymentMethod; }
+/** The code is only returned here; afterwards the services know nothing but its hash. */
+export const buyGiftCard = (body: GiftCardPurchase) =>
+  request<{ code: string; card: GiftCard }>('/api/gift-cards', { method: 'POST', body: JSON.stringify(body) });
+export const getGiftCardBalance = (code: string) =>
+  request<GiftCardBalance>('/api/gift-cards/balance', { method: 'POST', body: JSON.stringify({ code }) });
+export const getGiftCards = (userId: string) => request<GiftCard[]>(`/api/gift-cards/user/${userId}`);
+/** Matches the payment service: the smallest and largest card sold per currency. */
+export const GIFT_CARD_LIMITS: Record<string, { min: number; max: number }> = {
+  USD: { min: 5, max: 1000 }, EUR: { min: 5, max: 1000 }, GBP: { min: 5, max: 1000 }, CAD: { min: 5, max: 1000 },
+  AUD: { min: 5, max: 1000 }, CNY: { min: 50, max: 5000 }, INR: { min: 100, max: 50000 }, JPY: { min: 500, max: 100000 },
+};
+
+export type SubscriptionInterval = 'Weekly' | 'Monthly' | 'Yearly';
+export type SubscriptionStatus = 'Active' | 'Paused' | 'Cancelled';
+export interface Subscription {
+  id: string; userId: string; productId: string; productName: string; quantity: number; interval: SubscriptionInterval;
+  status: SubscriptionStatus; discountPercent: number; shippingAddress: string; nextBillingAt: string; createdAt: string;
+  /** Order waiting to be charged; empty between renewals. */
+  pendingOrderId: string; lastOrderId: string; lastError: string;
+}
+export interface SubscriptionInput {
+  userId: string; productId: string; quantity: number; interval: SubscriptionInterval; shippingAddress: string;
+  paymentMethodToken: string; currency?: string; country?: string; region?: string;
+}
+export const getSubscriptionOptions = () => request<{ discountPercent: number }>('/api/subscriptions/options');
+export const getSubscriptions = (userId: string) => request<Subscription[]>(`/api/subscriptions/user/${userId}`);
+export const createSubscription = (body: SubscriptionInput) =>
+  request<{ subscription: Subscription; order: Order }>('/api/subscriptions', { method: 'POST', body: JSON.stringify(body) });
+export const changeSubscription = (id: string, action: 'pause' | 'resume' | 'cancel') =>
+  request<Subscription>(`/api/subscriptions/${id}/${action}`, { method: 'POST' });
+
+/** Sales in one currency: item prices before discounts, delivery and tax. */
+export interface CurrencySales {
+  currency: string; orders: number; gross: number; refunded: number; net: number; averageOrderValue: number;
+  daily: { date: string; amount: number }[];
+}
+export interface ProductSales { productId: string; name: string; currency: string; units: number; amount: number; }
+/** Rates are fractions. Shoppers added something to the cart or ordered; buyers are those who paid. */
+export interface AnalyticsReport {
+  from: string; to: string; vendorId: string | null; orders: number; paidOrders: number; shoppers: number; buyers: number;
+  conversionRate: number; deliveredOrders: number; returnedOrders: number; returnRate: number; sales: CurrencySales[]; topProducts: ProductSales[];
+}
+/** Dates are `yyyy-MM-dd` in UTC, both included. */
+export const getAnalyticsReport = (params: { vendorId?: string; from?: string; to?: string } = {}) => {
+  const qs = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => v && qs.set(k, v));
+  return request<AnalyticsReport>(`/api/analytics/report?${qs}`);
+};
 
 export const getInvoices = (userId: string) => request<Invoice[]>(`/api/billing/invoices?userId=${userId}`);
 export const getInvoice = (orderId: string) => request<Invoice>(`/api/billing/invoices/${orderId}`);

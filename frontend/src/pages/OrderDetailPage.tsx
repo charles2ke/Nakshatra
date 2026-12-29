@@ -5,6 +5,7 @@ import { getOrder, getOrderStatus, getTrace, cancelOrder, requestReturn, complet
 import type { Order, OrderStatus, OrderStatusResponse, SupplyChainTrace } from '../api/client';
 import { usePersona } from '../context/PersonaContext';
 import { useLocale } from '../i18n/LocaleContext';
+import TaxLines from '../components/TaxLines';
 
 // Matches the order service: once an order has shipped it can no longer be cancelled.
 const CANCELLABLE: OrderStatus[] = ['Created', 'AwaitingPayment', 'Paid', 'Packed'];
@@ -246,6 +247,7 @@ export default function OrderDetailPage() {
         <div data-testid="order-gift-wrap">{t('checkout.giftWrapLine')}: {formatCurrency(order.giftWrapFee ?? 0, order.currency)}</div>
       )}
       <div>{t('orderDetail.tax')}: {formatCurrency(order.tax, order.currency)}</div>
+      <dl className="summary-lines tax-breakdown"><TaxLines taxLines={order.taxLines} currency={order.currency} testId="order-tax-line" /></dl>
       <div>{t('orderDetail.total')}: <strong data-testid="order-total">{formatCurrency(order.total, order.currency)}</strong></div>
       {order.estimatedDelivery && IN_TRANSIT.includes(order.status) && (
         <div className="order-eta" data-testid="order-eta">{t('orders.arriving', { date: formatDay(order.estimatedDelivery) })}</div>

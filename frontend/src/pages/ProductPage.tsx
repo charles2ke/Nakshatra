@@ -257,6 +257,9 @@ function ProductDetail({ productId }: { productId: string }) {
             )}
             <button data-testid="product-add-cart" className="btn-add-cart" onClick={handleAddToCart} disabled={!currentUser || outOfStock}>{t('product.addToCart')}</button>
             <button data-testid="product-buy-now" className="btn-buy-now" onClick={handleBuyNow} disabled={!canShop || outOfStock}>{t('product.buyNow')}</button>
+            {canShop && !outOfStock && (
+              <Link to={`/subscriptions?product=${encodeURIComponent(product.id)}&qty=${quantity}`} data-testid="product-subscribe">{t('subscriptions.subscribeLink')}</Link>
+            )}
             <button data-testid="product-add-wishlist" className="btn-secondary" onClick={handleAddToWishList} disabled={!canShop || wishListState !== 'idle'}>
               {wishListState === 'added' ? t('product.inWishList') : t('product.addToWishList')}
             </button>

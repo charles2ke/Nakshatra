@@ -105,6 +105,12 @@ export default function NotificationsPage() {
                 {t('notifications.viewProduct')}
               </Link>
             )}
+            {n.topic === 'checkout.abandoned' && n.reference?.startsWith('/checkout') && (
+              <Link to={n.reference} className="section-link" data-testid={`notification-link-${n.id}`}>{t('notifications.resumeCheckout')}</Link>
+            )}
+            {n.topic === 'subscriptions.paused' && (
+              <Link to="/subscriptions" className="section-link" data-testid={`notification-link-${n.id}`}>{t('subscriptions.title')}</Link>
+            )}
             <div className="timeline-time">{formatDate(n.createdAt)}</div>
             {!n.read && (
               <button data-testid={`notification-read-${n.id}`} onClick={() => handleRead(n.id)}>

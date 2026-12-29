@@ -74,7 +74,7 @@ function CartContents() {
   };
   const cartCurrency = cart?.items[0] ? lineCurrency(cart.items[0]) : null;
   const unknownCurrencies = cart?.items.some(item => !lineCurrency(item)) ?? false;
-  // Orders are priced in one currency, so a mixed cart has no meaningful subtotal and cannot be checked out.
+  // A mixed cart has no meaningful subtotal until checkout converts it into the currency the shopper pays in.
   const mixedCurrencies = !unknownCurrencies && (cart?.items.some(item => lineCurrency(item) !== cartCurrency) ?? false);
 
   return (
@@ -139,7 +139,7 @@ function CartContents() {
           )}
           <button
             data-testid="checkout-btn"
-            disabled={busy || mixedCurrencies || unknownCurrencies}
+            disabled={busy || unknownCurrencies}
             aria-describedby={unknownCurrencies ? 'cart-unknown-currencies' : mixedCurrencies ? 'cart-mixed-currencies' : undefined}
             onClick={() => navigate('/checkout')}
             className="btn-primary"

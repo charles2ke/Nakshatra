@@ -83,7 +83,7 @@ function MiniCartContents({ cart, addedIds, onClose }: { cart: Cart; addedIds: s
           <div className="notice" data-testid="mini-cart-currency-notice">{t(unknownCurrency ? 'cart.unknownCurrencies' : 'cart.mixedCurrencies')}</div>
         )}
         <div className="drawer-actions">
-          {canShop && currency && <Link to="/checkout" className="btn-primary" data-testid="mini-cart-checkout">{t('miniCart.checkout')}</Link>}
+          {canShop && !unknownCurrency && cart.items.length > 0 && <Link to="/checkout" className="btn-primary" data-testid="mini-cart-checkout">{t('miniCart.checkout')}</Link>}
           {canShop && <Link to="/cart" className="btn-secondary" data-testid="mini-cart-view-cart">{t('miniCart.viewCart')}</Link>}
           <button type="button" className="btn-link" data-testid="mini-cart-continue" onClick={onClose}>{t('miniCart.continue')}</button>
         </div>

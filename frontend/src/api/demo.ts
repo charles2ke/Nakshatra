@@ -5,17 +5,24 @@
  * orders, and keeps every change in `localStorage` so the portal can be explored without a backend.
  */
 import type {
-  Address, AppNotification, CartItem, Coupon, DeliverySpeed, InventoryForecast, InventoryItem, Invoice, Order,
-  OrderStatus, Payment, Product, ProductQuestion, Review, Shipment, StatusHistory, SupplyChainEvent, SupplyChainStage,
+  Address, AnalyticsReport, AppNotification, CartItem, Coupon, CurrencySales, DeliverySpeed, GiftCard, GiftCardBalance,
+  GiftCardEntryKind, InventoryForecast, InventoryItem, Invoice, Order, OrderItem, OrderStatus, Payment, Product, ProductQuestion,
+  ProductSales, Review, Shipment, StatusHistory, Subscription, SubscriptionInterval, SupplyChainEvent, SupplyChainStage,
   SupplyChainTrace, User, Vendor, WishListEntry,
 } from './client';
-import { RETURN_WINDOW_DAYS } from './client';
+import { GIFT_CARD_LIMITS, RETURN_WINDOW_DAYS } from './client';
+import { RATES, decimalsOf, moneyFor, roundTo, taxesFor, unconverted } from './demoPricing';
+import type { Money } from './demoPricing';
 
 const STORAGE_KEY = 'nakshatra_demo_state_v1';
 const DAY = 86_400_000;
+/** The services wait an hour; a visitor to the demo would never see the reminder. */
+const CHECKOUT_REMINDER_DELAY = 2 * 60_000;
+const SUBSCRIPTION_DISCOUNT_PERCENT = 5;
+/** As in the payment service, a card ending in these digits can be saved but not charged. */
+const DECLINED_ON_FILE_LAST4 = '0341';
 
 // Matches OrderPricing in the order service.
-const TAX_RATE = 0.08;
 const GIFT_WRAP_PRICE = 3.99;
 const FREE_SHIPPING_THRESHOLD = 35;
 const SHIPPING_FEES: Record<DeliverySpeed, number> = { Standard: 4.99, Expedited: 9.99, OneDay: 14.99 };
@@ -27,6 +34,14 @@ interface StoredReview extends Omit<Review, 'votedHelpful' | 'helpfulCount'> { v
 interface StoredOrder extends Order { history: StatusHistory[] }
 interface StoredWishEntry { productId: string; name: string; priceWhenAdded: number; currencyWhenAdded?: string; addedAt: string }
 interface StoredCart { items: CartItem[]; savedForLater: CartItem[] }
+/** The payment service only keeps a hash of the code; the demo has nobody to hide it from. */
+interface StoredGiftCard extends GiftCard { code: string }
+interface StoredSubscription extends Subscription { cycle: number; anchorAt: string; cardLast4: string; currency?: string; country?: string; region?: string }
+/** A checkout that can be resumed, keyed by the shopper until an order takes it over; settled ones are removed. */
+interface CheckoutSession {
+  id: string; userId: string; orderId: string; buyNow: boolean; items: { productId: string; name: string; quantity: number }[];
+  notified: boolean; updatedAt: string;
+}
 
 interface DemoState {
   users: User[];
@@ -46,6 +61,9 @@ interface DemoState {
   inventory: StoredInventory[];
   traces: SupplyChainTrace[];
   notifications: AppNotification[];
+  giftCards: StoredGiftCard[];
+  subscriptions: StoredSubscription[];
+  checkouts: CheckoutSession[];
 }
 
 class HttpError extends Error {
@@ -56,7 +74,7 @@ class HttpError extends Error {
   }
 }
 
-const round2 = (n: number) => Math.round(n * 100) / 100;
+const round2 = (n: number) => roundTo(n, 2);
 const iso = (ms: number) => new Date(ms).toISOString();
 const startOfDayUtc = (ms: number) => { const d = new Date(ms); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); };
 const sameText = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'accent' }) === 0;
@@ -147,7 +165,7 @@ function seedState(): DemoState {
       { id: 'WELCOME10', description: '10% off your order', kind: 'Percent', value: 10, minSubtotal: 0, expiresAt: null, active: true },
       { id: 'SAVE5', description: '5 off orders of 25 or more', kind: 'Fixed', value: 5, minSubtotal: 25, expiresAt: null, active: true },
     ],
-    orders: [], payments: [], invoices: [], shipments: [], traces: [], notifications: [],
+    orders: [], payments: [], invoices: [], shipments: [], traces: [], notifications: [], giftCards: [], subscriptions: [], checkouts: [],
     inventory: seedInventory(products, now),
   };
 
@@ -183,7 +201,8 @@ function load(): DemoState {
   if (cached) return cached;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) cached = JSON.parse(raw) as DemoState;
+    // Data saved before gift cards, subscriptions and checkout reminders existed has none of them.
+    if (raw) cached = { giftCards: [], subscriptions: [], checkouts: [], ...JSON.parse(raw) } as DemoState;
   } catch { /* corrupt or unavailable storage: start over */ }
   cached ??= seedState();
   save();
@@ -258,66 +277,83 @@ function syncStock(s: DemoState, productId: string, delta: number) {
 
 interface CheckoutBody {
   items?: { productId: string; quantity: number }[]; couponCode?: string; deliverySpeed?: DeliverySpeed; giftWrap?: boolean;
-  giftMessage?: string; buyNow?: boolean; userId?: string; shippingAddress?: string;
+  giftMessage?: string; buyNow?: boolean; userId?: string; shippingAddress?: string; currency?: string; country?: string; region?: string;
 }
 
-function priceLines(s: DemoState, lines: CheckoutBody['items']) {
+function priceLines(s: DemoState, lines: CheckoutBody['items'], requestedCurrency?: string): { items: OrderItem[]; money: Money } {
   if (!lines?.length) fail(400, 'An order needs at least one item.');
   if (lines.some(l => !(l.quantity > 0))) fail(400, 'Quantity must be greater than zero.');
   const items = lines.map(l => {
     const product = requireProduct(s, l.productId);
-    return { productId: product.id, name: product.name, price: product.price, quantity: l.quantity, currency: product.currency };
+    return { productId: product.id, name: product.name, price: product.price, quantity: l.quantity, currency: product.currency, vendorId: product.vendorId };
   });
-  const currencies = new Set(items.map(i => i.currency.toUpperCase()));
-  if (currencies.size > 1) fail(400, 'Every item in an order must be priced in the same currency.');
-  return { items, currency: items[0].currency };
+  const currencies = [...new Set(items.map(i => i.currency.toUpperCase()))];
+  const target = requestedCurrency?.trim().toUpperCase();
+  if (!target && currencies.length > 1) {
+    fail(400, `Items priced in different currencies (${currencies.sort().join(', ')}) cannot be ordered together without choosing a currency to pay in.`);
+  }
+  if (!target || (currencies.length === 1 && currencies[0] === target)) return { items, money: unconverted(items[0].currency) };
+  const unknown = [target, ...currencies].find(c => !(c in RATES));
+  if (unknown) fail(400, `Prices cannot be converted: there is no exchange rate for '${unknown}'.`);
+  const money = moneyFor(target);
+  return {
+    money,
+    items: items.map(i => {
+      const from = i.currency.toUpperCase();
+      if (from === target) return i;
+      const rate = RATES[target] / RATES[from];
+      return { ...i, price: roundTo(i.price * rate, money.decimals), currency: target, originalPrice: i.price, originalCurrency: from, exchangeRate: roundTo(rate, 6) };
+    }),
+  };
 }
 
-function evaluateCoupon(s: DemoState, rawCode: string | undefined, subtotal: number, currency: string, now: number) {
+function evaluateCoupon(s: DemoState, rawCode: string | undefined, subtotal: number, money: Money, now: number) {
   const code = (rawCode ?? '').trim().toUpperCase();
   if (!code) return { code: '', discount: 0, error: null as string | null };
   const coupon = s.coupons.find(c => c.id === code);
   if (!coupon || !coupon.active) return { code, discount: 0, error: `'${code}' is not a valid coupon code.` };
   if (coupon.expiresAt && Date.parse(coupon.expiresAt) < now) return { code, discount: 0, error: `Coupon '${code}' has expired.` };
-  if (subtotal < coupon.minSubtotal) return { code, discount: 0, error: `Coupon '${code}' needs a subtotal of at least ${coupon.minSubtotal.toFixed(2)} ${currency}.` };
-  const discount = coupon.kind === 'Percent' ? round2(subtotal * coupon.value / 100) : Math.min(coupon.value, subtotal);
+  const minimum = money.fromBase(coupon.minSubtotal);
+  if (subtotal < minimum) return { code, discount: 0, error: `Coupon '${code}' needs a subtotal of at least ${minimum.toFixed(2)} ${money.currency}.` };
+  const discount = coupon.kind === 'Percent' ? roundTo(subtotal * coupon.value / 100, money.decimals) : Math.min(money.fromBase(coupon.value), subtotal);
   return { code, discount, error: null };
 }
 
-const shippingFee = (speed: DeliverySpeed, discounted: number) =>
-  speed === 'Standard' && discounted >= FREE_SHIPPING_THRESHOLD ? 0 : SHIPPING_FEES[speed];
+const shippingFee = (speed: DeliverySpeed, discounted: number, money: Money) =>
+  speed === 'Standard' && discounted >= money.fromBase(FREE_SHIPPING_THRESHOLD) ? 0 : money.fromBase(SHIPPING_FEES[speed]);
 const estimatedDelivery = (speed: DeliverySpeed, now: number) => iso(startOfDayUtc(now) + DELIVERY_DAYS[speed] * DAY);
 
-function price(subtotal: number, discount: number, speed: DeliverySpeed, giftWrap: boolean, now: number) {
-  const discounted = subtotal - discount;
-  const shipping = shippingFee(speed, discounted);
-  const giftWrapFee = giftWrap ? GIFT_WRAP_PRICE : 0;
-  const tax = round2(discounted * TAX_RATE);
-  return { shippingFee: shipping, giftWrapFee, tax, total: round2(discounted + shipping + giftWrapFee + tax), estimatedDelivery: estimatedDelivery(speed, now) };
+function price(subtotal: number, discount: number, body: CheckoutBody, money: Money, now: number) {
+  const speed = body.deliverySpeed ?? 'Standard';
+  const discounted = round2(subtotal - discount);
+  const shipping = shippingFee(speed, discounted, money);
+  const giftWrapFee = body.giftWrap ? money.fromBase(GIFT_WRAP_PRICE) : 0;
+  const taxes = taxesFor(body.country, body.region, discounted, shipping + giftWrapFee, money.decimals);
+  const tax = round2(taxes.taxLines.reduce((sum, line) => sum + line.amount, 0));
+  return { shippingFee: shipping, giftWrapFee, tax, ...taxes, total: round2(discounted + shipping + giftWrapFee + tax), estimatedDelivery: estimatedDelivery(speed, now) };
 }
 
 function quote(s: DemoState, body: CheckoutBody) {
   const now = Date.now();
-  const { items, currency } = priceLines(s, body.items);
+  const { items, money } = priceLines(s, body.items, body.currency);
   const subtotal = round2(items.reduce((sum, i) => sum + i.price * i.quantity, 0));
-  const coupon = evaluateCoupon(s, body.couponCode, subtotal, currency, now);
-  const speed = body.deliverySpeed ?? 'Standard';
-  const p = price(subtotal, coupon.discount, speed, !!body.giftWrap, now);
+  const coupon = evaluateCoupon(s, body.couponCode, subtotal, money, now);
   return {
-    items: items.map(({ currency: _currency, ...i }) => i), subtotal, discount: coupon.discount,
+    items, subtotal, discount: coupon.discount,
     couponCode: coupon.error ? '' : coupon.code, couponError: coupon.error,
-    shippingFee: p.shippingFee, giftWrapFee: p.giftWrapFee, tax: p.tax, total: p.total, currency,
-    deliverySpeed: speed, estimatedDelivery: p.estimatedDelivery,
+    ...price(subtotal, coupon.discount, body, money, now), currency: money.currency,
+    deliverySpeed: body.deliverySpeed ?? 'Standard',
     deliveryOptions: (['Standard', 'Expedited', 'OneDay'] as DeliverySpeed[]).map(d => ({
-      speed: d, fee: shippingFee(d, subtotal - coupon.discount), estimatedDelivery: estimatedDelivery(d, now),
+      speed: d, fee: shippingFee(d, subtotal - coupon.discount, money), estimatedDelivery: estimatedDelivery(d, now),
     })),
-    freeShippingThreshold: FREE_SHIPPING_THRESHOLD,
+    freeShippingThreshold: money.fromBase(FREE_SHIPPING_THRESHOLD),
   };
 }
 
-function placeOrder(s: DemoState, body: CheckoutBody, now = Date.now(), id = newId()): StoredOrder {
+function placeOrder(s: DemoState, body: CheckoutBody, now = Date.now(), id = newId(), subscription?: StoredSubscription): StoredOrder {
   if (!body.userId) fail(400, 'A user id is required.');
-  const { items, currency } = priceLines(s, body.items);
+  const { items, money } = priceLines(s, body.items, body.currency);
+  const { currency } = money;
   for (const item of items) {
     const product = requireProduct(s, item.productId);
     if (product.stock < item.quantity) {
@@ -327,19 +363,19 @@ function placeOrder(s: DemoState, body: CheckoutBody, now = Date.now(), id = new
   const subtotal = round2(items.reduce((sum, i) => sum + i.price * i.quantity, 0));
   let discount = 0;
   let couponCode = '';
-  if (body.couponCode?.trim()) {
-    const coupon = evaluateCoupon(s, body.couponCode, subtotal, currency, now);
+  if (subscription) {
+    discount = roundTo(subtotal * subscription.discountPercent / 100, money.decimals);
+  } else if (body.couponCode?.trim()) {
+    const coupon = evaluateCoupon(s, body.couponCode, subtotal, money, now);
     if (coupon.error) fail(400, coupon.error);
     discount = coupon.discount;
     couponCode = coupon.code;
   }
-  const speed = body.deliverySpeed ?? 'Standard';
-  const p = price(subtotal, discount, speed, !!body.giftWrap, now);
   const order: StoredOrder = {
-    id, userId: body.userId, items: items.map(({ currency: _currency, ...i }) => i), subtotal, discount, couponCode, tax: p.tax, total: p.total,
-    currency, status: 'Created', shippingAddress: body.shippingAddress ?? '', createdAt: iso(now), deliverySpeed: speed,
-    shippingFee: p.shippingFee, estimatedDelivery: p.estimatedDelivery, giftWrap: !!body.giftWrap, giftWrapFee: p.giftWrapFee,
-    giftMessage: body.giftMessage?.trim() ?? '', buyNow: !!body.buyNow, history: [],
+    id, userId: body.userId, items, subtotal, discount, couponCode, ...price(subtotal, discount, body, money, now),
+    currency, status: 'Created', shippingAddress: body.shippingAddress ?? '', createdAt: iso(now), deliverySpeed: body.deliverySpeed ?? 'Standard',
+    giftWrap: !!body.giftWrap, giftMessage: body.giftMessage?.trim() ?? '', buyNow: !!body.buyNow, history: [],
+    subscriptionId: subscription?.id ?? '',
   };
   setStatus(order, 'Created', 'Order created.', now);
   setStatus(order, 'AwaitingPayment', 'Awaiting payment authorization.', now);
@@ -347,6 +383,7 @@ function placeOrder(s: DemoState, body: CheckoutBody, now = Date.now(), id = new
   s.orders.push(order);
   s.shipments.push({ orderId: id, status: 'Pending', carrier: '', trackingNumber: '', updatedAt: iso(now) });
   trace(s, order, 'OrderPlaced', 'Order placed', now, '', 'order-service');
+  if (!subscription) checkoutBecameOrder(s, order, now);
   if (!order.buyNow) {
     const cart = s.carts[order.userId];
     if (cart) cart.items = cart.items.filter(line => !items.some(i => i.productId === line.productId));
@@ -355,23 +392,53 @@ function placeOrder(s: DemoState, body: CheckoutBody, now = Date.now(), id = new
   return order;
 }
 
-function pay(s: DemoState, order: StoredOrder, method: Payment['method'], cardNumber: string | undefined, now = Date.now()): Payment {
+/** Checks a payment method and returns how it is shown afterwards. */
+function instrument(method: Payment['method'], cardNumber: string | undefined) {
+  if (method !== 'Card') return method;
   const digits = (cardNumber ?? '').replace(/\D/g, '');
-  if (method === 'Card' && (digits.length < 12 || digits.length > 19)) fail(400, 'Enter a card number of 12 to 19 digits.');
-  const payment: Payment = {
-    id: newId(), orderId: order.id, amount: order.total, currency: order.currency, status: 'Captured', method,
-    maskedInstrument: method === 'Card' ? `**** ${digits.slice(-4)}` : method, createdAt: iso(now),
+  if (digits.length < 12 || digits.length > 19) fail(400, 'Enter a card number of 12 to 19 digits.');
+  return `**** ${digits.slice(-4)}`;
+}
+
+function postToGiftCard(card: StoredGiftCard, kind: GiftCardEntryKind, amount: number, payment?: Payment, now = Date.now()) {
+  card.balance = round2(card.balance + amount);
+  card.entries.push({ kind, amount, balanceAfter: card.balance, orderId: payment?.orderId ?? '', paymentId: payment?.id ?? '', at: iso(now) });
+}
+
+/** Part of the total can come off a gift card; `method` pays what is left of it. */
+function pay(s: DemoState, order: StoredOrder, method: Payment['method'], cardNumber: string | undefined, now = Date.now(),
+  gift?: { card: StoredGiftCard; amount: number }): Payment {
+  const rest = round2(order.total - (gift?.amount ?? 0));
+  const capture = (amount: number, by: Payment['method'], maskedInstrument: string): Payment => {
+    const captured: Payment = { id: newId(), orderId: order.id, amount, currency: order.currency, status: 'Captured', method: by, maskedInstrument, createdAt: iso(now) };
+    s.payments.push(captured);
+    return captured;
   };
-  s.payments.push(payment);
+  // Checked before anything is taken off the gift card.
+  const shown = rest > 0 ? instrument(method, cardNumber) : '';
+  let payment: Payment | undefined;
+  if (gift) {
+    payment = capture(gift.amount, 'GiftCard', `Gift card ****${gift.card.last4}`);
+    postToGiftCard(gift.card, 'Redeemed', -gift.amount, payment, now);
+  }
+  if (rest > 0 || !payment) payment = capture(rest, method, shown);
   setStatus(order, 'Paid', 'Payment captured.', now);
+  closeCheckout(s, order.id);
   trace(s, order, 'PaymentSettled', 'Payment captured', now, '', 'payment-service');
-  const lines = order.items.map(i => ({ description: `${i.name} × ${i.quantity}`, amount: round2(i.price * i.quantity) }));
-  if (order.discount) lines.push({ description: `Discount ${order.couponCode ?? ''}`.trim(), amount: -order.discount });
-  if (order.shippingFee) lines.push({ description: 'Shipping', amount: order.shippingFee });
+  const lines = order.items.map(i => ({
+    description: `${i.name} × ${i.quantity}${i.originalPrice != null ? ` (${i.originalPrice.toFixed(2)} ${i.originalCurrency} each at ${i.exchangeRate})` : ''}`,
+    amount: round2(i.price * i.quantity),
+  }));
+  if (order.discount) lines.push({ description: order.subscriptionId ? 'Subscription discount' : `Discount ${order.couponCode ?? ''}`.trim(), amount: -order.discount });
+  if (order.shippingFee) lines.push({ description: `Shipping (${order.deliverySpeed})`, amount: order.shippingFee });
   if (order.giftWrapFee) lines.push({ description: 'Gift wrap', amount: order.giftWrapFee });
+  // Orders kept from before taxes were itemised only have the sum.
+  (order.taxLines ?? [{ name: 'Tax', jurisdiction: '', rate: 0, amount: order.tax }]).forEach(line => lines.push({
+    description: line.jurisdiction ? `${line.name} ${roundTo(line.rate * 100, 3)}% (${line.jurisdiction})` : line.name, amount: line.amount,
+  }));
   s.invoices.push({
     id: `inv-${order.id.slice(0, 8)}`, orderId: order.id, userId: order.userId, lines, subtotal: order.subtotal, tax: order.tax,
-    total: order.total, currency: order.currency, issuedAt: iso(now), paid: true,
+    total: order.total, currency: order.currency, issuedAt: iso(now), paid: true, taxLines: order.taxLines, taxCountry: order.taxCountry, taxRegion: order.taxRegion,
   });
   s.notifications.push(
     note({ userId: order.userId, title: 'Payment received', body: `We received ${order.total.toFixed(2)} ${order.currency} for your order.`, reference: order.id, topic: 'payment.captured', at: now }),
@@ -412,8 +479,175 @@ function advanceShipment(s: DemoState, orderId: string, now = Date.now()): Shipm
 }
 
 function refund(s: DemoState, orderId: string) {
-  s.payments.filter(p => p.orderId === orderId && p.status === 'Captured').forEach(p => { p.status = 'Refunded'; });
+  s.payments.filter(p => p.orderId === orderId && p.status === 'Captured').forEach(p => {
+    p.status = 'Refunded';
+    const card = p.method === 'GiftCard' && s.giftCards.find(c => c.entries.some(e => e.paymentId === p.id));
+    if (card) postToGiftCard(card, 'Refunded', p.amount, p);
+  });
   s.invoices.filter(i => i.orderId === orderId).forEach(i => { i.paid = false; });
+}
+
+function cancelOrder(s: DemoState, order: StoredOrder, reason: string, now = Date.now()) {
+  setStatus(order, 'Cancelled', reason, now);
+  order.items.forEach(i => syncStock(s, i.productId, i.quantity));
+  const shipment = s.shipments.find(x => x.orderId === order.id);
+  if (shipment) { shipment.status = 'Cancelled'; shipment.updatedAt = iso(now); }
+  refund(s, order.id);
+  closeCheckout(s, order.id);
+  trace(s, order, 'Exception', 'Order cancelled.', now, 'nakshatra.com', 'order-service');
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Abandoned checkouts and subscriptions: what the services do on a timer happens on the next request here
+// ---------------------------------------------------------------------------------------------------------
+
+const closeCheckout = (s: DemoState, id: string) => { s.checkouts = s.checkouts.filter(c => c.id !== id); };
+
+const snapshot = (items: { productId: string; name: string; quantity: number }[]) => items
+  .map(({ productId, name, quantity }) => ({ productId, name, quantity }))
+  .sort((a, b) => a.productId.localeCompare(b.productId));
+
+/** The attempt under way for these items, so that it is only reminded of once. */
+function currentCheckout(s: DemoState, userId: string, items: CheckoutSession['items'], buyNow: boolean) {
+  const lines = (session: CheckoutSession['items']) => session.map(i => `${i.productId}:${i.quantity}`).join();
+  return s.checkouts.find(c => c.id === userId && c.buyNow === buyNow && lines(c.items) === lines(items));
+}
+
+function startCheckout(s: DemoState, userId: string, items: CheckoutSession['items'], buyNow: boolean, now = Date.now()) {
+  const current = currentCheckout(s, userId, items, buyNow);
+  if (current) { current.updatedAt = iso(now); return; }
+  closeCheckout(s, userId);
+  s.checkouts.push({ id: userId, userId, orderId: '', buyNow, items, notified: false, updatedAt: iso(now) });
+}
+
+/** What is left to recover is the payment, so the order takes over the attempt and whether it was reminded of. */
+function checkoutBecameOrder(s: DemoState, order: StoredOrder, now: number) {
+  const items = snapshot(order.items);
+  const current = currentCheckout(s, order.userId, items, !!order.buyNow);
+  if (current) closeCheckout(s, current.id);
+  s.checkouts.push({ id: order.id, userId: order.userId, orderId: order.id, buyNow: !!order.buyNow, items, notified: current?.notified ?? false, updatedAt: iso(now) });
+}
+
+function remindAbandoned(s: DemoState, now: number) {
+  let changed = false;
+  for (const c of s.checkouts.filter(x => !x.notified && Date.parse(x.updatedAt) + CHECKOUT_REMINDER_DELAY <= now)) {
+    changed = true;
+    if (!c.orderId && !c.buyNow && !s.carts[c.userId]?.items.length) { closeCheckout(s, c.id); continue; }
+    c.notified = true;
+    const [first, second] = c.items;
+    const summary = c.items.length > 2 ? `${first.name} and ${c.items.length - 1} other items` : second ? `${first.name} and ${second.name}` : first.name;
+    s.notifications.push(note({
+      userId: c.userId, title: 'Your checkout is waiting', body: `You left ${summary} in your checkout. Pick up where you left off.`,
+      reference: c.orderId ? `/checkout?order=${c.orderId}` : c.buyNow ? `/checkout?buyNow=${first.productId}&qty=${first.quantity}` : '/checkout',
+      topic: 'checkout.abandoned', at: now,
+    }));
+  }
+  return changed;
+}
+
+/** First renewal after `now`, counted from the anchor. Missed ones are skipped, never billed in arrears. */
+function nextBilling(anchorAt: string, interval: SubscriptionInterval, now: number) {
+  const anchor = new Date(anchorAt);
+  for (let n = 1; ; n++) {
+    let at = anchor.getTime() + n * 7 * DAY;
+    if (interval !== 'Weekly') {
+      const months = anchor.getUTCMonth() + n * (interval === 'Yearly' ? 12 : 1);
+      const lastDay = new Date(Date.UTC(anchor.getUTCFullYear(), months + 1, 0)).getUTCDate();
+      at = Date.UTC(anchor.getUTCFullYear(), months, Math.min(anchor.getUTCDate(), lastDay)) + anchor.getTime() % DAY;
+    }
+    if (at > now) return iso(at);
+  }
+}
+
+/** Orders one delivery and charges the saved card. Throws when it cannot be ordered; a declined charge pauses the subscription. */
+function deliver(s: DemoState, subscription: StoredSubscription, now: number): StoredOrder {
+  const order = placeOrder(s, {
+    userId: subscription.userId, items: [{ productId: subscription.productId, quantity: subscription.quantity }], buyNow: true,
+    shippingAddress: subscription.shippingAddress, currency: subscription.currency, country: subscription.country, region: subscription.region,
+  }, now, `${subscription.id}-${subscription.cycle}`, subscription);
+  subscription.productName = order.items[0].name;
+  subscription.lastOrderId = order.id;
+  subscription.lastError = '';
+  if (subscription.cardLast4 !== DECLINED_ON_FILE_LAST4) {
+    pay(s, order, 'Card', `00000000${subscription.cardLast4}`, now);
+    return order;
+  }
+  subscription.lastError = 'The card was declined.';
+  subscription.status = 'Paused';
+  cancelOrder(s, order, `Subscription payment failed: ${subscription.lastError}`, now);
+  s.notifications.push(note({
+    userId: subscription.userId, title: 'Subscription paused', severity: 'Warning', topic: 'subscriptions.paused', reference: subscription.id, at: now,
+    body: `Your subscription to ${subscription.productName} could not be charged, so it is paused. Resume it to try again.`,
+  }));
+  return order;
+}
+
+function renewSubscriptions(s: DemoState, now: number) {
+  const due = s.subscriptions.filter(x => x.status === 'Active' && Date.parse(x.nextBillingAt) <= now);
+  for (const subscription of due) {
+    subscription.cycle++;
+    subscription.nextBillingAt = nextBilling(subscription.anchorAt, subscription.interval, now);
+    try { deliver(s, subscription, now); } catch (e) {
+      subscription.lastError = e instanceof Error ? e.message : String(e);
+      subscription.nextBillingAt = iso(now + DAY);
+    }
+  }
+  return due.length > 0;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Analytics
+// ---------------------------------------------------------------------------------------------------------
+
+function analyticsReport(s: DemoState, vendorId: string | null, from: string | null, to: string | null): AnalyticsReport {
+  const last = to ? Date.parse(to) : startOfDayUtc(Date.now());
+  const first = from ? Date.parse(from) : last - 29 * DAY;
+  if (!(first <= last) || last - first >= 366 * DAY) fail(400, 'Choose a period of 1 to 366 days.');
+  const vendorOf = (i: { productId: string; vendorId?: string | null }) => i.vendorId ?? findProduct(s, i.productId)?.vendorId;
+  const mine = (i: { productId: string; vendorId?: string | null }) => !vendorId || vendorOf(i) === vendorId;
+  const orders = s.orders
+    .filter(o => { const at = Date.parse(o.createdAt); return at >= first && at < last + DAY; })
+    .map(o => {
+      const reached = (...statuses: OrderStatus[]) => o.history.some(h => statuses.includes(h.status as OrderStatus));
+      const lines = o.items.filter(mine);
+      const paid = reached('Paid');
+      return {
+        order: o, lines, paid, amount: round2(lines.reduce((sum, l) => sum + l.price * l.quantity, 0)), delivered: reached('Delivered'),
+        returned: reached('ReturnRequested', 'Returned'), refunded: paid && (o.status === 'Cancelled' || o.status === 'Returned'),
+      };
+    })
+    .filter(o => o.lines.length);
+  const paid = orders.filter(o => o.paid);
+  const buyers = new Set(paid.map(o => o.order.userId)).size;
+  // The demo does not record when something was added to a cart, so everyone with one counts as a shopper.
+  const shoppers = new Set([
+    ...orders.map(o => o.order.userId), ...Object.keys(s.carts).filter(userId => s.carts[userId].items.some(mine)),
+  ]).size;
+  const delivered = orders.filter(o => o.delivered).length;
+  const returned = orders.filter(o => o.returned).length;
+  const ratio = (part: number, whole: number) => (whole ? roundTo(part / whole, 4) : 0);
+  const sum = (list: typeof paid) => round2(list.reduce((total, o) => total + o.amount, 0));
+  const days = Array.from({ length: Math.round((last - first) / DAY) + 1 }, (_, i) => iso(first + i * DAY).slice(0, 10));
+  const sales: CurrencySales[] = [...new Set(paid.map(o => o.order.currency))].map(currency => {
+    const list = paid.filter(o => o.order.currency === currency);
+    const gross = sum(list);
+    const refunded = sum(list.filter(o => o.refunded));
+    return {
+      currency, orders: list.length, gross, refunded, net: round2(gross - refunded), averageOrderValue: round2(gross / list.length),
+      daily: days.map(date => ({ date, amount: sum(list.filter(o => o.order.createdAt.startsWith(date))) })),
+    };
+  }).sort((a, b) => b.orders - a.orders || a.currency.localeCompare(b.currency));
+  const products = new Map<string, ProductSales>();
+  paid.filter(o => !o.refunded).forEach(({ order, lines }) => lines.forEach(l => {
+    const key = `${l.productId} ${order.currency}`;
+    const entry = products.get(key) ?? { productId: l.productId, name: l.name, currency: order.currency, units: 0, amount: 0 };
+    products.set(key, { ...entry, name: l.name, units: entry.units + l.quantity, amount: round2(entry.amount + l.price * l.quantity) });
+  }));
+  return {
+    from: days[0], to: days[days.length - 1], vendorId: vendorId || null, orders: orders.length, paidOrders: paid.length, shoppers, buyers,
+    conversionRate: ratio(buyers, shoppers), deliveredOrders: delivered, returnedOrders: returned, returnRate: ratio(returned, delivered), sales,
+    topProducts: [...products.values()].sort((a, b) => b.units - a.units || a.name.localeCompare(b.name)).slice(0, 10),
+  };
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -797,6 +1031,17 @@ on('DELETE', 'cart/:userId/saved/:productId', (s, _r, [userId, productId]) => {
   return cartView(s, userId);
 });
 
+on('POST', 'cart/:userId/checkout', (s, { body }, [userId]) => {
+  const buyNow = !!body?.buyNowProductId;
+  const quantity = Number(body?.quantity ?? 1);
+  if (buyNow && !(quantity >= 1 && quantity <= 100)) fail(400, 'The quantity must be between 1 and 100.');
+  const items = buyNow
+    ? [{ productId: body.buyNowProductId as string, name: requireProduct(s, body.buyNowProductId).name, quantity }]
+    : snapshot(cartFor(s, userId).items);
+  if (!items.length) fail(400, 'There is nothing to check out.');
+  startCheckout(s, userId, items, buyNow);
+});
+
 // Wish list
 on('GET', 'wishlist/:userId', (s, _r, [userId]) => wishListView(s, userId));
 on('POST', 'wishlist/:userId/items', (s, { body }, [userId]) => {
@@ -831,6 +1076,7 @@ on('GET', 'recommendations/for-you', (s, { query }) => {
 // Orders and coupons
 on('POST', 'orders/quote', (s, { body }) => quote(s, body ?? {}));
 on('GET', 'orders/shipping-policy', () => ({ freeShippingThreshold: FREE_SHIPPING_THRESHOLD, standardShippingFee: SHIPPING_FEES.Standard }));
+on('GET', 'orders/currencies', () => ({ baseCurrency: 'USD', rates: RATES }));
 on('POST', 'orders', (s, { body }) => orderView(placeOrder(s, body ?? {})));
 on('GET', 'orders', s => [...s.orders].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(orderView));
 on('GET', 'orders/user/:userId', (s, _r, [userId]) =>
@@ -845,12 +1091,7 @@ on('POST', 'orders/:id/cancel', (s, _r, [id]) => {
   if (['Shipped', 'Delivered'].includes(order.status)) fail(409, 'Shipped orders cannot be cancelled.');
   if (['ReturnRequested', 'Returned'].includes(order.status)) fail(409, 'Orders being returned cannot be cancelled.');
   if (order.status !== 'Cancelled') {
-    setStatus(order, 'Cancelled', 'Cancelled by user.');
-    order.items.forEach(i => syncStock(s, i.productId, i.quantity));
-    const shipment = s.shipments.find(x => x.orderId === id);
-    if (shipment) { shipment.status = 'Cancelled'; shipment.updatedAt = iso(Date.now()); }
-    refund(s, id);
-    trace(s, order, 'Exception', 'Order cancelled.', Date.now(), 'nakshatra.com', 'order-service');
+    cancelOrder(s, order, 'Cancelled by user.');
     s.notifications.push(note({ userId: order.userId, title: 'Order cancelled', body: 'Your order was cancelled and any payment refunded.', reference: id, topic: 'order.status' }));
   }
   return orderView(order);
@@ -910,14 +1151,110 @@ on('GET', 'fulfillment/shipments', s => [...s.shipments].sort((a, b) => b.update
 on('POST', 'fulfillment/shipments/:orderId/advance', (s, _r, [orderId]) => advanceShipment(s, orderId));
 on('POST', 'payments', (s, { body }) => {
   if (!body?.orderId) fail(400, 'An order id is required.');
-  if (!['Card', 'UPI', 'NetBanking'].includes(body.method)) fail(400, `Unsupported payment method '${body.method}'.`);
+  if (!['Card', 'UPI', 'NetBanking', 'GiftCard'].includes(body.method)) fail(400, `Unsupported payment method '${body.method}'.`);
   const order = s.orders.find(o => o.id === body.orderId) ?? fail(404, 'Order was not found.');
   if (order.status === 'Cancelled') fail(409, 'This order was cancelled.');
   if (!['Created', 'AwaitingPayment'].includes(order.status)) fail(409, 'This order has already been paid.');
   if (Math.abs(Number(body.amount) - order.total) > 0.001) fail(400, `The payment amount must equal the order total of ${order.total} ${order.currency}.`);
-  return pay(s, order, body.method, body.cardNumber);
+  let gift: { card: StoredGiftCard; amount: number } | undefined;
+  if (String(body.giftCardCode ?? '').trim()) {
+    const card = findGiftCard(s, body.giftCardCode);
+    if (card.currency !== order.currency.toUpperCase()) fail(400, `This gift card can only pay for orders in ${card.currency}.`);
+    const amount = body.giftCardAmount ?? Math.min(card.balance, order.total);
+    if (card.balance <= 0 || amount > card.balance) fail(409, `The gift card balance is ${card.balance} ${card.currency}.`);
+    if (!(amount > 0 && amount <= order.total)) fail(400, 'The gift card amount must be more than zero and at most the order total.');
+    if (roundTo(amount, decimalsOf(card.currency)) !== amount) fail(400, 'The amount has too many decimals for its currency.');
+    gift = { card, amount };
+  }
+  if (body.method === 'GiftCard' && gift?.amount !== order.total) {
+    fail(400, gift ? 'The gift card does not cover this order. Choose another payment method for the rest.' : 'A gift card code is required.');
+  }
+  return pay(s, order, body.method, body.cardNumber, Date.now(), gift);
 });
 on('GET', 'payments/:id', (s, _r, [id]) => s.payments.find(p => p.id === id) ?? fail(404));
+on('GET', 'payments/by-order/:orderId', (s, _r, [orderId]) => s.payments.filter(p => p.orderId === orderId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+on('POST', 'payments/methods', (_s, { body }) => {
+  const maskedInstrument = instrument('Card', body?.cardNumber);
+  return { token: `simcard_${maskedInstrument.slice(-4)}_${newId()}`, maskedInstrument };
+});
+
+// Gift cards
+const plainCode = (code: unknown) => String(code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const findGiftCard = (s: DemoState, code: unknown) => s.giftCards.find(c => plainCode(c.code) === plainCode(code)) ?? fail(404, 'Gift card was not found.');
+const giftCardView = ({ code: _code, ...card }: StoredGiftCard): GiftCard => card;
+function newGiftCardCode() {
+  const alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const characters = [...crypto.getRandomValues(new Uint8Array(16))].map(n => alphabet[n % alphabet.length]).join('');
+  return `NKGC-${characters.match(/.{4}/g)!.join('-')}`;
+}
+on('POST', 'gift-cards', (s, { body }) => {
+  if (!body?.userId) fail(400, 'A user id is required.');
+  const currency = String(body.currency ?? 'USD').trim().toUpperCase();
+  const amount = Number(body.amount);
+  const limits = GIFT_CARD_LIMITS[currency] ?? fail(400, `Gift cards are not sold in '${currency}'.`);
+  if (!(amount >= limits.min && amount <= limits.max)) fail(400, `Gift cards hold between ${limits.min} and ${limits.max} ${currency}.`);
+  if (roundTo(amount, decimalsOf(currency)) !== amount) fail(400, 'The amount has too many decimals for its currency.');
+  if (!['Card', 'UPI', 'NetBanking'].includes(body.method)) fail(400, `Unsupported payment method '${body.method}'.`);
+  const now = Date.now();
+  const id = newId();
+  const payment: Payment = { id: newId(), orderId: `giftcard-${id}`, amount, currency, status: 'Captured', method: body.method, maskedInstrument: instrument(body.method, body.cardNumber), createdAt: iso(now) };
+  const code = newGiftCardCode();
+  const card: StoredGiftCard = { id, code, last4: code.slice(-4), purchaserUserId: body.userId, currency, initialAmount: amount, balance: 0, createdAt: iso(now), entries: [] };
+  postToGiftCard(card, 'Issued', amount, { ...payment, orderId: '' }, now);
+  s.payments.push(payment);
+  s.giftCards.push(card);
+  return { code, card: giftCardView(card) };
+});
+on('POST', 'gift-cards/balance', (s, { body }): GiftCardBalance => {
+  const { last4, currency, initialAmount, balance, entries } = findGiftCard(s, body?.code);
+  return { last4, currency, initialAmount, balance, entries };
+});
+on('GET', 'gift-cards/user/:userId', (s, _r, [userId]) =>
+  s.giftCards.filter(c => c.purchaserUserId === userId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(giftCardView));
+
+// Subscriptions
+const subscriptionView = ({ cardLast4: _cardLast4, ...subscription }: StoredSubscription): Subscription => subscription;
+on('GET', 'subscriptions/options', () => ({ discountPercent: SUBSCRIPTION_DISCOUNT_PERCENT }));
+on('GET', 'subscriptions/user/:userId', (s, _r, [userId]) =>
+  s.subscriptions.filter(x => x.userId === userId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(subscriptionView));
+on('POST', 'subscriptions', (s, { body }) => {
+  if (!body?.userId || !body.productId) fail(400, 'A subscription requires a user and a product.');
+  if (!(Number.isInteger(body.quantity) && body.quantity >= 1 && body.quantity <= 100)) fail(400, 'The quantity must be between 1 and 100.');
+  if (!['Weekly', 'Monthly', 'Yearly'].includes(body.interval)) fail(400, 'Choose a weekly, monthly or yearly interval.');
+  if (!String(body.shippingAddress ?? '').trim()) fail(400, 'A shipping address is required.');
+  const cardLast4 = /^simcard_(\d{4})_/.exec(body.paymentMethodToken ?? '')?.[1]
+    ?? fail(400, 'A saved payment method is required; send its token, never the card number.');
+  const now = Date.now();
+  const subscription: StoredSubscription = {
+    id: newId(), userId: body.userId, productId: body.productId, productName: '', quantity: body.quantity, interval: body.interval, status: 'Active',
+    discountPercent: SUBSCRIPTION_DISCOUNT_PERCENT, shippingAddress: body.shippingAddress.trim(), nextBillingAt: nextBilling(iso(now), body.interval, now),
+    createdAt: iso(now), pendingOrderId: '', lastOrderId: '', lastError: '', cycle: 1, anchorAt: iso(now), cardLast4,
+    currency: body.currency, country: body.country, region: body.region,
+  };
+  const order = deliver(s, subscription, now);
+  s.subscriptions.push(subscription);
+  return { subscription: subscriptionView(subscription), order: orderView(order) };
+});
+on('POST', 'subscriptions/:id/:action', (s, _r, [id, action]) => {
+  if (!['pause', 'resume', 'cancel'].includes(action)) fail(404);
+  const subscription = s.subscriptions.find(x => x.id === id) ?? fail(404);
+  if (subscription.status === 'Cancelled' && action !== 'cancel') fail(409, 'Cancelled subscriptions cannot be changed.');
+  if (action === 'cancel') subscription.status = 'Cancelled';
+  else if (action === 'pause') subscription.status = 'Paused';
+  else if (subscription.status === 'Paused') {
+    const now = Date.now();
+    // Orders right away when the renewal date passed during the pause or the last charge failed.
+    if (Date.parse(subscription.nextBillingAt) <= now || subscription.lastError) {
+      subscription.anchorAt = iso(now);
+      subscription.nextBillingAt = iso(now);
+    }
+    subscription.status = 'Active';
+    subscription.lastError = '';
+  }
+  return subscriptionView(subscription);
+});
+
+on('GET', 'analytics/report', (s, { query }) => analyticsReport(s, query.get('vendorId'), query.get('from'), query.get('to')));
 on('GET', 'billing/invoices', (s, { query }) => {
   const userId = query.get('userId');
   return s.invoices.filter(i => !userId || i.userId === userId).sort((a, b) => b.issuedAt.localeCompare(a.issuedAt));
@@ -1006,6 +1343,9 @@ export async function demoRequest<T>(path: string, init?: RequestInit): Promise<
   const route = candidates[0];
   if (!route) throw new HttpError(404);
   const state = load();
+  const now = Date.now();
+  const reminded = remindAbandoned(state, now);
+  if (renewSubscriptions(state, now) || reminded) save();
   try {
     const result = route.handler(state, { method, parts, query: url.searchParams, body }, route.params!);
     if (method !== 'GET') save();
