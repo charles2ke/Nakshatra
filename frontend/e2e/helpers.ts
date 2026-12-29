@@ -401,6 +401,7 @@ export async function mockAllApis(page: Page) {
     }
   });
   await page.route('**/api/cart/**/items', route => route.fulfill({ json: { cart: CART, recommendations: [PRODUCTS[1]] } }));
+  await page.route('**/api/cart/*/checkout', route => route.fulfill({ status: 204 }));
   await page.route('**/api/cart/*/items/bulk', route => {
     const { items } = route.request().postDataJSON() as { items: CartLine[] };
     route.fulfill({ json: pricedCart([...CART.items, ...items]) });
@@ -443,6 +444,7 @@ export async function mockAllApis(page: Page) {
     route.fulfill({ json: { ...ORDER, id: segments(route)[3], status: 'ReturnRequested', returnReason: reason } });
   });
   await page.route('**/api/orders/*/return/complete', route => route.fulfill({ json: { ...ORDER, id: segments(route)[3], status: 'Returned' } }));
+  await page.route('**/api/orders/currencies', route => route.fulfill({ json: { baseCurrency: 'USD', rates: { EUR: 0.92, INR: 84, USD: 1 } } }));
   await page.route('**/api/orders/shipping-policy', route => route.fulfill({
     json: { freeShippingThreshold: CHECKOUT.freeShippingThreshold, standardShippingFee: CHECKOUT.fees.Standard },
   }));

@@ -222,6 +222,197 @@ test('reset from a newly created order returns to the seeded home page', async (
   expect(await demoCall<Order[]>(page, '/api/orders')).toHaveLength(3);
 });
 
+async function fillCard(page: Page, number = '4242 4242 4242 4242') {
+  await page.getByTestId('card-number').fill(number);
+  await page.getByTestId('card-holder').fill('Asha Customer');
+  await page.getByTestId('card-expiry').fill('12/30');
+  await page.getByTestId('card-cvv').fill('123');
+}
+
+/** Changes the saved demo data, which the page only reads again on its next load. */
+const editState = (page: Page, edit: string) => page.evaluate(source => {
+  const key = 'nakshatra_demo_state_v1';
+  const state = JSON.parse(localStorage.getItem(key)!);
+  new Function('s', source)(state);
+  localStorage.setItem(key, JSON.stringify(state));
+}, edit);
+
+test('a mixed-currency cart is converted, taxed by destination, paid and invoiced', async ({ page }) => {
+  await page.goto('/');
+  await pickUser(page, 'user-customer');
+  const travelCase = await demoCall<Product>(page, '/api/products/prod-case');
+  await demoCall(page, '/api/products/prod-case', 'PUT', { ...travelCase, currency: 'EUR' });
+  await demoCall(page, '/api/cart/user-customer/items', 'POST', { productId: 'prod-case', quantity: 1 });
+  await page.goto('/cart');
+  await expect(page.getByTestId('cart-mixed-currencies')).toBeVisible();
+  await page.getByTestId('checkout-btn').click();
+
+  // 18.75 + 24 EUR at 0.92 per dollar, with Washington sales tax on the goods.
+  await expect(page.getByTestId('checkout-currency')).toHaveValue('USD');
+  await expect(page.getByTestId('checkout-subtotal')).toHaveText('$44.84');
+  await expect(page.getByTestId('quote-tax-line-sales-tax')).toHaveText('$2.91');
+  await expect(page.getByTestId('quote-total')).toHaveText('$47.75');
+
+  // Paid in euros and shipped to Germany, the same cart has German VAT.
+  await page.getByTestId('checkout-currency').selectOption('EUR');
+  await page.getByTestId('address-option-new').check();
+  await page.getByTestId('checkout-address').fill('Asha Customer, Unter den Linden 1, 10117 Berlin');
+  await page.getByTestId('checkout-country').fill('Germany');
+  await expect(page.getByTestId('checkout-subtotal')).toHaveText('€41.25');
+  await expect(page.getByTestId('quote-tax-line-vat')).toHaveText('€7.84');
+  await expect(page.getByTestId('quote-total')).toHaveText('€49.09');
+  await page.screenshot({ path: ss('demo-checkout-mixed-currency'), fullPage: true, animations: 'disabled' });
+
+  await page.getByTestId('place-order-btn').click();
+  await expect(page.getByTestId('checkout-order-total')).toHaveText('€49.09');
+  await fillCard(page);
+  await page.getByTestId('pay-btn').click();
+  await expect(page.getByTestId('order-status-badge')).toContainText('Paid');
+  await expect(page.getByTestId('order-tax-line-vat')).toHaveText('€7.84');
+
+  await page.goto('/billing');
+  const invoice = page.locator('[data-testid^="invoice-details-"]').first();
+  await invoice.locator('summary').click();
+  await expect(invoice).toContainText('VAT 19% (DE)');
+  await page.screenshot({ path: ss('demo-invoice-tax'), animations: 'disabled' });
+});
+
+test('a gift card is bought, spent in part, refunded and used up', async ({ page }) => {
+  await page.goto('/');
+  await pickUser(page, 'user-customer');
+  await page.goto('/gift-cards');
+  await fillCard(page);
+  await page.getByTestId('gift-card-buy').click();
+  const code = (await page.getByTestId('gift-card-new-code').textContent())!;
+  expect(code).toMatch(/^NKGC(-[2-9A-Z]{4}){4}$/);
+
+  // 24.00 + 4.99 delivery + 1.56 tax: more than the card holds.
+  await page.goto('/checkout?buyNow=prod-case&qty=1');
+  await expect(page.getByTestId('quote-total')).toHaveText('$30.55');
+  await page.getByTestId('place-order-btn').click();
+  await page.getByTestId('gift-card-input').fill(code);
+  await page.getByTestId('gift-card-apply').click();
+  await expect(page.getByTestId('gift-card-due')).toHaveText('$5.55');
+  await page.screenshot({ path: ss('demo-checkout-gift-card'), fullPage: true, animations: 'disabled' });
+  await fillCard(page);
+  await page.getByTestId('pay-btn').click();
+  await expect(page.getByTestId('order-status-badge')).toContainText('Paid');
+
+  // Cancelling puts the gift card's share back on the gift card.
+  await page.getByTestId('cancel-order-btn').click();
+  await page.getByTestId('cancel-order-confirm').click();
+  await expect(page.getByTestId('order-status-badge')).toContainText('Cancelled');
+
+  // 18.75 + 4.99 delivery + 1.22 tax: covered, so there is no other payment method to choose.
+  await page.goto('/checkout');
+  await page.getByTestId('place-order-btn').click();
+  await page.getByTestId('gift-card-input').fill(code.toLowerCase().replaceAll('-', ' '));
+  await page.getByTestId('gift-card-apply').click();
+  await expect(page.getByTestId('gift-card-due')).toHaveText('$0.00');
+  await expect(page.getByTestId('payment-method')).toHaveCount(0);
+  await page.getByTestId('pay-btn').click();
+  await expect(page.getByTestId('order-status-badge')).toContainText('Paid');
+
+  await page.goto('/gift-cards');
+  await page.getByTestId('gift-card-balance-code').fill(code);
+  await page.getByTestId('gift-card-check').click();
+  await expect(page.getByTestId('gift-card-balance')).toHaveText('$0.04');
+  const ledger = page.getByTestId('gift-card-ledger');
+  for (const kind of ['Purchased', 'Refunded']) await expect(ledger.getByText(kind)).toHaveCount(1);
+  await expect(ledger.getByText('Spent')).toHaveCount(2);
+  await page.screenshot({ path: ss('demo-gift-cards'), fullPage: true, animations: 'disabled' });
+});
+
+test('a subscription orders at once, renews when due and pauses when its card is declined', async ({ page }) => {
+  await page.goto('/');
+  await pickUser(page, 'user-customer');
+  await page.goto('/product/prod-mug');
+  await page.getByTestId('product-subscribe').click();
+  await expect(page.getByTestId('subscribe-price')).toContainText('$17.81 each, 5% off');
+  await fillCard(page);
+  await page.screenshot({ path: ss('demo-subscribe'), fullPage: true, animations: 'disabled' });
+  await page.getByTestId('subscribe-submit').click();
+  const status = page.locator('[data-testid^="subscription-status-"]');
+  await expect(status).toHaveText('Active');
+  const mugOrders = async () => (await demoCall<Order[]>(page, '/api/orders/user/user-customer')).filter(o => o.subscriptionId);
+  expect(await mugOrders()).toHaveLength(1);
+  expect((await mugOrders())[0]).toMatchObject({ status: 'Paid', discount: 0.94 });
+
+  await editState(page, 's.subscriptions[0].nextBillingAt = "2024-01-01T00:00:00Z"');
+  await page.reload();
+  await expect(status).toHaveText('Active');
+  expect(await mugOrders()).toHaveLength(2);
+
+  await page.locator('[data-testid^="subscription-pause-"]').click();
+  await expect(status).toHaveText('Paused');
+  await page.locator('[data-testid^="subscription-resume-"]').click();
+  await expect(status).toHaveText('Active');
+  expect(await mugOrders()).toHaveLength(2);
+
+  await editState(page, 's.subscriptions[0].cardLast4 = "0341"; s.subscriptions[0].nextBillingAt = "2024-01-01T00:00:00Z"');
+  await page.reload();
+  await expect(status).toHaveText('Paused');
+  await expect(page.locator('[data-testid^="subscription-error-"]')).toContainText('declined');
+  expect((await mugOrders()).filter(o => o.status === 'Cancelled')).toHaveLength(1);
+  await page.screenshot({ path: ss('demo-subscriptions'), fullPage: true, animations: 'disabled' });
+  await page.locator('[data-testid^="subscription-cancel-"]').click();
+  await expect(status).toHaveText('Cancelled');
+});
+
+test('an abandoned checkout is reminded of once, and not after it is paid', async ({ page }) => {
+  await page.goto('/');
+  await pickUser(page, 'user-customer');
+  const reminders = async () => (await demoCall<{ items: AppNotification[] }>(page, '/api/notifications?userId=user-customer')).items
+    .filter(n => n.topic === 'checkout.abandoned');
+  const letTimePass = async () => {
+    await editState(page, 's.checkouts.forEach(c => { c.updatedAt = "2024-01-01T00:00:00Z"; })');
+    await page.reload();
+  };
+  await page.goto('/checkout');
+  await expect(page.getByTestId('checkout-quote')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('nakshatra_demo_state_v1')!).checkouts.length)).toBe(1);
+  expect(await reminders()).toHaveLength(0);
+
+  await page.goto('/notifications');
+  await letTimePass();
+  await expect(page.getByText('Your checkout is waiting')).toBeVisible();
+  await page.screenshot({ path: ss('demo-checkout-reminder'), animations: 'disabled' });
+  await letTimePass();
+  expect(await reminders()).toHaveLength(1);
+
+  await page.locator('[data-testid^="notification-link-"]').first().click();
+  await page.getByTestId('place-order-btn').click();
+  await fillCard(page);
+  await page.getByTestId('pay-btn').click();
+  await expect(page.getByTestId('order-status-badge')).toContainText('Paid');
+  await letTimePass();
+  expect(await reminders()).toHaveLength(1);
+
+  // A checkout that is paid before the wait is over is never reminded of.
+  await page.goto('/checkout?buyNow=prod-lamp&qty=1');
+  await page.getByTestId('place-order-btn').click();
+  await fillCard(page);
+  await page.getByTestId('pay-btn').click();
+  await expect(page.getByTestId('order-status-badge')).toContainText('Paid');
+  await letTimePass();
+  expect(await reminders()).toHaveLength(1);
+});
+
+test('analytics reports the demo sales for all vendors and for one', async ({ page }) => {
+  await page.goto('/');
+  await pickUser(page, 'user-admin');
+  await page.goto('/analytics');
+  await expect(page.getByTestId('analytics-orders')).toHaveText('3');
+  // 223.99 + 96.50 + 129.50
+  await expect(page.getByTestId('analytics-net-USD')).toHaveText('$449.99');
+  await page.screenshot({ path: ss('demo-analytics'), fullPage: true, animations: 'disabled' });
+  await page.getByTestId('analytics-vendor').selectOption('vendor-helio');
+  await expect(page.getByTestId('analytics-net-USD')).toHaveText('$96.50');
+  await page.getByTestId('analytics-vendor').selectOption('');
+  await page.getByTestId('analytics-period').selectOption('7');
+  await expect(page.getByTestId('analytics-net-USD')).toHaveText('$226.00');
+});
+
 test('reset has a contrasting keyboard focus ring even when hovered in either theme', async ({ page }) => {
   await page.goto('/');
   const reset = page.getByTestId('demo-reset');

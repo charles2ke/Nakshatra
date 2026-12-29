@@ -39,7 +39,7 @@ pages available to customers, vendors, admins or fulfillment agents.
 flowchart LR
     U([Customers, vendors,<br/>admins, agents]) --> P[React portal]
     P -->|/api/*| G[API gateway<br/>YARP]
-    G --> S[14 domain services<br/>catalog, search, cart, order,<br/>payment, billing, fulfillment,<br/>inventory, supply chain, media,<br/>recommendation, notification,<br/>user, vendor]
+    G --> S[15 domain services<br/>catalog, search, cart, order,<br/>payment, billing, fulfillment,<br/>inventory, supply chain, media,<br/>recommendation, notification,<br/>user, vendor, analytics]
     S --> M[(MongoDB)]
     S --> R[(Redis)]
     S <--> K[(Kafka)]
@@ -58,7 +58,7 @@ flowchart LR
 | Path | Contents |
 |------|----------|
 | `backend/src/Nakshatra.Gateway` | YARP reverse proxy, the only entry point for `/api/*` |
-| `backend/src/Nakshatra.*.Service` | The 14 domain microservices (ASP.NET Core minimal APIs) |
+| `backend/src/Nakshatra.*.Service` | The 15 domain microservices (ASP.NET Core minimal APIs) |
 | `backend/src/Nakshatra.Shared` | Shared models, storage, caching, messaging and `ServiceDefaults` |
 | `backend/tests/Nakshatra.Tests` | Unit and endpoint tests |
 | `frontend/` | React + Vite portal, i18n (bn/de/en/es/fr/ga/hi/it/zh) and Playwright e2e tests |
@@ -109,9 +109,25 @@ The shopping experience follows the familiar large-marketplace patterns:
   when added, the shopper gets a notification, also sent by email when SMTP is configured), an
   address book with a default address, coupon codes,
   Standard / Expedited / One-Day delivery with an estimated delivery date, free standard shipping
-  above a threshold, and gift wrap with a gift message. Each line keeps its product's currency, and
-  fees and coupons are not converted, so a cart that mixes currencies must be split (save some
-  lines for later) before checkout.
+  above a threshold, and gift wrap with a gift message. Each line keeps its product's currency; at
+  checkout the shopper picks one currency, and prices, fees and fixed coupons are converted to it
+  before payment. The built-in exchange rates are illustrative (`Currency:Rates:<CODE>` overrides
+  them, in units per US dollar).
+- **Tax and invoices** — checkout and invoices itemise tax for the destination (US state sales tax,
+  VAT, Indian GST, Canadian GST/HST/PST). The built-in rates are simplified and are not tax advice:
+  check them, and override them with `Tax:Rates:<COUNTRY>[-REGION]`, before real sales.
+- **Gift cards** — buy one, look up its balance, pay all or part of an order with it, and get
+  refunds back on it. The code is shown only once, when the card is bought.
+- **Subscriptions** — subscribe to a product at a discount, with automatic orders and billing;
+  pause, resume or cancel at any time. A declined card pauses the subscription and notifies the
+  shopper. Card saving works with the simulated gateway only: with Stripe it is refused, because
+  the portal does not tokenise cards.
+- **Checkout reminders** — a shopper who leaves checkout gets one email (when SMTP is configured)
+  or in-app notification with a link back (after `CheckoutRecovery:DelayMinutes`, 60 by default;
+  set `Portal:BaseUrl` to the portal's address). Nothing is sent once the order is paid.
+- **Analytics** — admins and vendors see sales, conversion, return rate and top products. The
+  service counts only events it has received, so earlier orders are missing, and like the rest of
+  the API it does not authenticate callers.
 - **After purchase** — order search and status/time filters, estimated delivery on each order,
   *Buy it again*, and returns within 30 days of delivery: the fulfillment agent receives the
   return, which restocks the items and refunds the payment.

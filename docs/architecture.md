@@ -40,7 +40,7 @@ flowchart LR
     subgraph Nakshatra
         Portal[React portal<br/>Vite + TypeScript]
         Gateway[API gateway<br/>YARP]
-        Services[14 domain microservices]
+        Services[15 domain microservices]
     end
 
     Mongo[(MongoDB<br/>documents)]
@@ -100,6 +100,7 @@ flowchart TB
     end
 
     NOTIF[Notification :5014]
+    ANALYTICS[Analytics :5015]
 
     GW --> USER
     GW --> VENDOR
@@ -115,6 +116,7 @@ flowchart TB
     GW --> FUL
     GW --> SC
     GW --> NOTIF
+    GW --> ANALYTICS
 
     SEARCH -->|HTTP| CATALOG
     CART -->|HTTP| CATALOG
@@ -145,16 +147,17 @@ Ports shown are the local development ports (`launchSettings.json`, and the gate
 | **Vendor** | Vendor master data | `/api/vendors` | — | — |
 | **Catalog** | Product master data (list price for deals, rating aggregates), stock reservation and release, reviews (verified purchase checked against the order service, and re-checked in the background when it could not be reached; helpful votes, with `?userId=` reporting whether that shopper already voted), customer questions and answers, back-in-stock alerts, price-drop announcements | `/api/products`, `/api/products/{id}/reserve`, `/api/products/{id}/release`, `/api/products/categories`, `/api/products/{id}/reviews`, `.../reviews/{reviewId}/helpful`, `/api/products/{id}/questions`, `.../questions/{questionId}/answers`, `/api/products/{id}/stock-alerts` | `products.back-in-stock`, `products.price-dropped` | — |
 | **Search** | Keyword search, filtering (including category, minimum rating, in stock and deals), result counts per refinement (facets), sorting (relevance, price, rating, newest), paging and type-ahead over catalog data | `/api/search`, `/api/search/suggest` | — | — |
-| **Cart** | Per-user cart lines (each priced in its product's currency; the cart has a currency only while every line shares one), all-or-nothing bundle adds, saved-for-later lines and wish lists (moving a sold-out product to the cart is refused with `409`; a lower price than when a product was saved alerts the shopper); ordered lines are removed once the order is placed, except for Buy Now orders, which never came from the cart | `/api/cart/{userId}` and item add/update/remove, `.../items/bulk`, `.../items/{productId}/save-for-later`, `.../saved/{productId}/move-to-cart`, `/api/wishlist/{userId}` | `cart.item-added`, `wishlist.price-dropped` | `orders.created`, `products.price-dropped` |
+| **Cart** | Per-user cart lines (each priced in its product's currency; the cart has a currency only while every line shares one), all-or-nothing bundle adds, saved-for-later lines and wish lists (moving a sold-out product to the cart is refused with `409`; a lower price than when a product was saved alerts the shopper); ordered lines are removed once the order is placed, except for Buy Now orders, which never came from the cart; one reminder for each abandoned checkout | `/api/cart/{userId}` and item add/update/remove, `.../items/bulk`, `.../items/{productId}/save-for-later`, `.../saved/{productId}/move-to-cart`, `/api/cart/{userId}/checkout`, `/api/wishlist/{userId}` | `cart.item-added`, `wishlist.price-dropped`, `checkout.abandoned` | `orders.created`, `orders.status-changed`, `products.price-dropped` |
 | **Recommendation** | Co-purchase graph, "also purchased", basket recommendations, picks inspired by recently viewed products | `/api/recommendations/also-purchased/{productId}`, `/api/recommendations/basket`, `/api/recommendations/for-you` | — | `orders.created` |
-| **Order** | Order creation with all-or-nothing stock reservation, pricing in the currency every line shares (coupon discount, delivery fee, gift wrap and tax), delivery speeds with estimated delivery dates, coupons, status transitions, cancellation (releases stock until the order ships), returns within 30 days of delivery | `/api/orders`, `/api/orders/quote`, `/api/orders/shipping-policy`, `/api/orders/{id}/status`, `/api/orders/{id}/cancel`, `/api/orders/{id}/return`, `/api/orders/{id}/return/complete`, `/api/coupons` | `orders.created`, `orders.status-changed` | `payments.completed` |
-| **Payment** | Authorization and refunds through Stripe, or a simulated gateway when no provider is configured; payments are checked against the order, and captured payments are refunded when an order is cancelled or returned | `/api/payments`, `/api/payments/{id}/refund` | `payments.completed` | `orders.status-changed` |
-| **Billing** | Invoices derived from orders and payments, with discount, shipping and gift-wrap lines | `/api/billing/invoices` | — | `orders.created`, `payments.completed` |
+| **Order** | Order creation with all-or-nothing stock reservation, pricing in the currency every line shares or converted to a chosen one (coupon discount, delivery fee, gift wrap and itemised regional tax), subscriptions, delivery speeds with estimated delivery dates, coupons, status transitions, cancellation (releases stock until the order ships), returns within 30 days of delivery | `/api/orders`, `/api/orders/quote`, `/api/orders/shipping-policy`, `/api/orders/{id}/status`, `/api/orders/{id}/cancel`, `/api/orders/{id}/return`, `/api/orders/{id}/return/complete`, `/api/orders/currencies`, `/api/subscriptions`, `/api/coupons` | `orders.created`, `orders.status-changed`, `subscriptions.payment-due`, `subscriptions.paused` | `payments.completed` |
+| **Payment** | Authorization and refunds through Stripe, or a simulated gateway when no provider is configured; payments are checked against the order, and captured payments are refunded when an order is cancelled or returned; gift cards with a ledger | `/api/payments`, `/api/payments/{id}/refund`, `/api/payments/methods`, `/api/gift-cards`, `/api/gift-cards/balance` | `payments.completed` | `orders.status-changed`, `subscriptions.payment-due` |
+| **Billing** | Invoices derived from orders and payments, with discount, shipping, gift-wrap and itemised tax lines | `/api/billing/invoices` | — | `orders.created`, `payments.completed` |
 | **Fulfillment** | Shipments and their stage transitions; only paid, non-cancelled orders advance | `/api/fulfillment/shipments`, `.../advance` | — | `orders.created`, `orders.status-changed` |
 | **Inventory** | Stock levels, adjustments, replenishment, demand forecasting, reorder suggestions; a sale is reversed when its order is cancelled before shipping or returned | `/api/inventory`, `.../adjust`, `.../replenish`, `.../forecast`, `/api/inventory/reorder-suggestions` | `inventory.adjusted`, `inventory.low`, `inventory.replenishment-ordered` | `orders.created`, `orders.status-changed` |
 | **SupplyChain** | End-to-end traceability of orders (including return stages) and replenishments | `/api/supplychain/traces`, `/api/supplychain/stages` | `supplychain.event-recorded` | `orders.created`, `orders.status-changed`, `inventory.replenishment-ordered` |
 | **Media** | Uploads, sandboxed storage, background transcoding into renditions | `/api/media`, `/api/media/{id}/renditions/{rendition}` | `media.uploaded`, `media.transcoded` | `media.uploaded` |
-| **Notification** | Per-user notification inbox fed by domain events, delivered over email/SMS/webhooks | `/api/notifications`, `.../read`, `.../read-all` | — | `orders.created`, `orders.status-changed`, `payments.completed`, `supplychain.event-recorded`, `inventory.low`, `inventory.replenishment-ordered`, `media.transcoded`, `products.back-in-stock`, `wishlist.price-dropped` |
+| **Notification** | Per-user notification inbox fed by domain events, delivered over email/SMS/webhooks | `/api/notifications`, `.../read`, `.../read-all` | — | `orders.created`, `orders.status-changed`, `payments.completed`, `supplychain.event-recorded`, `inventory.low`, `inventory.replenishment-ordered`, `media.transcoded`, `products.back-in-stock`, `wishlist.price-dropped`, `checkout.abandoned`, `subscriptions.paused` |
+| **Analytics** | Sales, conversion, return rate and top products per currency, for all vendors or one, built only from events | `/api/analytics/report` | — | `orders.created`, `orders.status-changed`, `cart.item-added` |
 
 Legacy cart and saved-for-later lines without a currency are backfilled from Catalog on cart reads,
 without changing their stored prices. This assumes the product's currency has not changed since the
@@ -285,7 +288,8 @@ sequenceDiagram
     K-->>N: "payment received" notification
 ```
 
-Pricing (`OrderPricing` in the order service) applies the coupon to the subtotal first; tax (8%)
+Pricing (`OrderPricing` in the order service) applies the coupon to the subtotal first; tax (by
+destination, 8% when the country is missing or unknown; many countries also tax delivery and gift wrap)
 is charged on the discounted subtotal. Standard delivery (5 days) costs 4.99 and is free when the
 discounted subtotal reaches `Shipping:FreeShippingThreshold` (35 by default); Expedited (2 days)
 and One-Day cost 9.99 and 14.99, and gift wrap adds 3.99. `POST /api/orders/quote` returns the
@@ -450,7 +454,7 @@ flowchart TB
     subgraph K8s[Kubernetes namespace: nakshatra]
         ING[Ingress] --> PORTALSVC[portal Service]
         ING --> GWSVC[gateway Service]
-        GWSVC --> DEPLOYS[14 service Deployments<br/>each with a ClusterIP Service]
+        GWSVC --> DEPLOYS[15 service Deployments<br/>each with a ClusterIP Service]
         CM[[ConfigMap: nakshatra-config]] -.-> DEPLOYS
         SEC[[Secret: placeholder]] -.-> DEPLOYS
         DEPLOYS --> MONGO[(mongo)]
@@ -506,7 +510,7 @@ the published demo run without any external accounts.
 | HTTP for cross-service reads | Simple, and avoids duplicating product data into search, cart and order | The read path depends on Catalog availability, mitigated by Redis caching |
 | Database per service, no shared collections | Preserves service autonomy and independent schema evolution | Cross-domain queries must be composed by the caller |
 | In-memory fallbacks for Mongo/Redis/Kafka | Fast local development and cheap integration tests without infrastructure | Fallback behaviour is single-process only and must never be used in production |
-| Minimal APIs plus a shared `ServiceDefaults` | Little boilerplate and consistent cross-cutting behaviour across 15 processes | The shared library is a coupling point that must stay thin and stable |
+| Minimal APIs plus a shared `ServiceDefaults` | Little boilerplate and consistent cross-cutting behaviour across 16 processes | The shared library is a coupling point that must stay thin and stable |
 | Filesystem media storage with sandboxed paths | Keeps the stack runnable anywhere | Object storage would be required for multi-replica production media |
 | Third-party integrations behind interfaces, enabled by configuration | Stripe, SMTP, Twilio and webhook receivers can be swapped or disabled per environment, and tests need no credentials | A provider that is misconfigured silently falls back, so configuration must be verified per environment |
 | Rating aggregates stored on the product document | Search can filter and sort by rating, and product cards show stars, without reading every review | Each new review re-reads all of the product's reviews to recompute the aggregate. Only the two aggregate fields are written, with a compare-and-set that retries on conflict, so a concurrent review or stock change is never overwritten |
