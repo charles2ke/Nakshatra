@@ -20,7 +20,7 @@ public class CurrencyConverter
 {
     public const string BaseCurrency = "USD";
 
-    private static readonly HashSet<string> ZeroDecimalCurrencies = new(StringComparer.OrdinalIgnoreCase) { "JPY", "KRW", "VND", "CLP" };
+    private static readonly HashSet<string> ZeroDecimalCurrencies = new(StringComparer.OrdinalIgnoreCase) { "BIF", "CLP", "DJF", "GNF", "JPY", "KMF", "KRW", "MGA", "PYG", "RWF", "UGX", "VND", "VUV", "XAF", "XOF", "XPF" };
 
     private readonly SortedDictionary<string, decimal> _rates = new(StringComparer.OrdinalIgnoreCase)
     {
