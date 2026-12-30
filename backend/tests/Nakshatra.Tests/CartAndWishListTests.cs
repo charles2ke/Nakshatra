@@ -286,6 +286,77 @@ public class CartAndWishListTests
         Assert.Equal("p-in-cart", Assert.Single((await carts.GetAsync(userId))!.Items).ProductId);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Order_cart_cleanup_precedes_failing_recovery_bookkeeping(bool buyNow)
+    {
+        var userId = $"user-{Guid.NewGuid():N}";
+        var carts = new InMemoryDocumentRepository<CartEntity>($"carts-{Guid.NewGuid():N}");
+        var sessions = new FaultingRepository<CheckoutSession>(
+            new InMemoryDocumentRepository<CheckoutSession>($"sessions-{Guid.NewGuid():N}")) { FailBefore = true };
+        await carts.UpsertAsync(new CartEntity
+        {
+            Id = userId, UserId = userId,
+            Items = { new CartItem { ProductId = "ordered", Quantity = 3 }, new CartItem { ProductId = "other", Quantity = 1 } },
+            SavedForLater = { new CartItem { ProductId = "saved", Quantity = 1 } }
+        });
+        using var services = OrderConsumerServices(carts, sessions);
+        var order = new OrderEntity
+        {
+            UserId = userId, BuyNow = buyNow,
+            Items = { new CartItem { ProductId = "ordered", Quantity = 1 } }
+        };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => new TestOrderConsumer(services).ConsumeAsync(order));
+
+        var cart = (await carts.GetAsync(userId))!;
+        Assert.Equal(buyNow ? 3 : 2, cart.Items.Single(i => i.ProductId == "ordered").Quantity);
+        Assert.Equal(1, cart.Items.Single(i => i.ProductId == "other").Quantity);
+        Assert.Equal("saved", Assert.Single(cart.SavedForLater).ProductId);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task Order_recovery_is_recorded_for_buy_now_and_missing_carts(bool buyNow, bool createCart)
+    {
+        var userId = $"user-{Guid.NewGuid():N}";
+        var carts = new InMemoryDocumentRepository<CartEntity>($"carts-{Guid.NewGuid():N}");
+        var sessions = new InMemoryDocumentRepository<CheckoutSession>($"sessions-{Guid.NewGuid():N}");
+        if (createCart)
+            await carts.UpsertAsync(new CartEntity { Id = userId, UserId = userId, Items = { new CartItem { ProductId = "ordered", Quantity = 1 } } });
+        using var services = OrderConsumerServices(carts, sessions);
+        var order = new OrderEntity
+        {
+            Id = $"order-{Guid.NewGuid():N}", UserId = userId, BuyNow = buyNow,
+            Items = { new CartItem { ProductId = "ordered", Quantity = 1 } }
+        };
+
+        await new TestOrderConsumer(services).ConsumeAsync(order);
+
+        Assert.Equal(order.Id, (await sessions.GetAsync($"order:{order.Id}"))!.OrderId);
+        if (createCart) Assert.Single((await carts.GetAsync(userId))!.Items);
+        else Assert.Null(await carts.GetAsync(userId));
+    }
+
+    private static ServiceProvider OrderConsumerServices(IDocumentRepository<CartEntity> carts, IDocumentRepository<CheckoutSession> sessions)
+        => new ServiceCollection()
+            .AddSingleton(carts)
+            .AddSingleton(new CheckoutRecovery(sessions, carts, new CapturingPublisher(), new CheckoutRecoveryOptions(new ConfigurationBuilder().Build())))
+            .BuildServiceProvider();
+
+    private sealed class TestOrderConsumer : Nakshatra.Cart.Service.OrderStreamConsumer
+    {
+        private readonly IServiceProvider _services;
+
+        public TestOrderConsumer(IServiceProvider services)
+            : base(null!, services, NullLogger<Nakshatra.Cart.Service.OrderStreamConsumer>.Instance) => _services = services;
+
+        public Task ConsumeAsync(OrderEntity order) =>
+            HandleAsync(new EventEnvelope(Topics.OrdersCreated, order.Id, JsonSerializer.Serialize(order)), _services, CancellationToken.None);
+    }
+
     [Fact]
     public async Task Bulk_add_puts_a_whole_bundle_in_the_cart_in_one_change()
     {

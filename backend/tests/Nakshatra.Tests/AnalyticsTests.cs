@@ -3,6 +3,8 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Nakshatra.Shared.Messaging;
 using Nakshatra.Shared.Models;
+using Nakshatra.Shared.Storage;
+using Nakshatra.Analytics.Service;
 using AnalyticsService = Nakshatra.Analytics.Service.ServiceMarker;
 using OrderEntity = Nakshatra.Shared.Models.Order;
 
@@ -34,8 +36,9 @@ public class AnalyticsTests
             // Late and repeated events do not take an order back.
             await bus.PublishAsync(Topics.OrdersCreated, delivered.Id, Order("anna", "USD", 40, delivered.Id));
             await bus.PublishAsync(Topics.OrdersStatusChanged, delivered.Id, delivered);
-            await bus.PublishAsync(Topics.CartItemAdded, "dora", new { userId = "dora", productId = "p", Quantity = 1, vendorId = _vendorId });
-            await bus.PublishAsync(Topics.CartItemAdded, "dora", new { userId = "dora", productId = "p", Quantity = 1, vendorId = _vendorId });
+            var occurredAt = DateTime.UtcNow;
+            await bus.PublishAsync(Topics.CartItemAdded, "dora", new { userId = "dora", productId = "p", Quantity = 1, vendorId = _vendorId, occurredAt });
+            await bus.PublishAsync(Topics.CartItemAdded, "dora", new { userId = "dora", productId = "p", Quantity = 1, vendorId = _vendorId, occurredAt });
         }
 
         var report = await ReportAsync(client, PublishAsync, r => r.GetProperty("paidOrders").GetInt32() == 3 && r.GetProperty("shoppers").GetInt32() == 4);
@@ -50,6 +53,37 @@ public class AnalyticsTests
         Assert.Equal(25m, Money(report.GetProperty("sales").EnumerateArray().Single(s => s.GetProperty("currency").GetString() == "EUR"), "net"));
         // Returned goods are not top sellers.
         Assert.Equal([25m, 40m], report.GetProperty("topProducts").EnumerateArray().Select(p => Money(p, "amount")).Order());
+    }
+
+    [Fact]
+    public async Task Cart_activity_uses_occurrence_day_and_ignores_legacy_events()
+    {
+        using var analytics = TestHosts.Create<AnalyticsService>();
+        using var client = analytics.CreateClient();
+        var bus = analytics.Services.GetRequiredService<InMemoryEventBus>();
+        var activities = analytics.Services.GetRequiredService<IDocumentRepository<CartActivity>>();
+        var user = $"user-{Guid.NewGuid():N}";
+        var occurredAt = DateTimeOffset.UtcNow.AddDays(-2);
+
+        async Task PublishAsync()
+        {
+            await bus.PublishAsync(Topics.CartItemAdded, user, new { userId = user, productId = "p", vendorId = _vendorId, occurredAt });
+            await bus.PublishAsync(Topics.CartItemAdded, user, new { userId = user, productId = "legacy", vendorId = _vendorId });
+        }
+
+        var day = DateOnly.FromDateTime(occurredAt.UtcDateTime);
+        for (var attempt = 0; ; attempt++)
+        {
+            await PublishAsync();
+            if ((await activities.FindAsync(a => a.UserId == user)).Count > 0 || attempt == 100) break;
+            await Task.Delay(50);
+        }
+
+        var recorded = await activities.FindAsync(a => a.UserId == user);
+        var activity = Assert.Single(recorded);
+        Assert.Equal(occurredAt.UtcDateTime.Date, activity.Day);
+        using var report = JsonDocument.Parse(await client.GetStringAsync($"/api/analytics/report?vendorId={_vendorId}&from={day:yyyy-MM-dd}&to={day:yyyy-MM-dd}"));
+        Assert.Equal(1, report.RootElement.GetProperty("shoppers").GetInt32());
     }
 
     [Fact]

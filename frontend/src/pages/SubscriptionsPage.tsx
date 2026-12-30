@@ -40,9 +40,19 @@ export default function SubscriptionsPage() {
 
   useEffect(() => {
     if (!userId || loaded?.userId !== userId || !loaded.subscriptions.some(s => s.pendingOrderId)) return;
-    const timer = setTimeout(() => { load(userId).catch(() => {}); }, REFRESH_MS);
-    return () => clearTimeout(timer);
-  }, [userId, loaded, load]);
+    let current = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      try {
+        const subscriptions = await getSubscriptions(userId);
+        if (current) setLoaded({ userId, subscriptions });
+      } catch {
+        if (current) timer = setTimeout(refresh, REFRESH_MS);
+      }
+    };
+    timer = setTimeout(refresh, REFRESH_MS);
+    return () => { current = false; clearTimeout(timer); };
+  }, [userId, loaded]);
 
   if (!currentUser) return <div>{t('cart.noUser')}</div>;
 

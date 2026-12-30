@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.Extensions.Configuration;
 using Nakshatra.Shared;
 using Nakshatra.Shared.Http;
 using Nakshatra.Shared.Models;
@@ -13,6 +14,25 @@ namespace Nakshatra.Tests;
 /// <summary>Paying for mixed-currency carts in one currency, and itemised taxes per destination.</summary>
 public partial class OrderLifecycleTests
 {
+    [Fact]
+    public void Regional_tax_override_is_used_for_country_without_built_in_rates()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Tax:Rates:XX-YY"] = "0.15", ["Tax:Rates:XX"] = "0.10" })
+            .Build();
+
+        var tax = new TaxCalculator(configuration).Calculate("XX", "YY", goods: 100m, services: 10m, decimals: 2);
+
+        var line = Assert.Single(tax.Lines);
+        Assert.Equal(("XX", "YY"), (tax.Country, tax.Region));
+        Assert.Equal("XX-YY", line.Jurisdiction);
+        Assert.Equal(0.15m, line.Rate);
+        Assert.Equal(16.50m, line.Amount);
+        var fallback = Assert.Single(new TaxCalculator(configuration).Calculate("XX", "ZZ", goods: 100m, services: 10m, decimals: 2).Lines);
+        Assert.Equal("XX", fallback.Jurisdiction);
+        Assert.Equal(0.10m, fallback.Rate);
+    }
+
     [Fact]
     public async Task Mixed_currency_carts_are_quoted_and_ordered_in_the_chosen_currency()
     {

@@ -28,24 +28,23 @@ public class OrderStreamConsumer : EventConsumerBackgroundService
             return;
         }
 
-        await scopedServices.GetRequiredService<CheckoutRecovery>().OrderPlacedAsync(order, DateTime.UtcNow, ct);
-        if (order.BuyNow)
+        if (!order.BuyNow)
         {
-            return;
+            var repo = scopedServices.GetRequiredService<IDocumentRepository<Nakshatra.Shared.Models.Cart>>();
+            await ShoppingState.ChangeCartAsync(repo, order.UserId, false, cart =>
+            {
+                if (cart.Items.Count == 0) return StateChange.Unchanged;
+                foreach (var line in order.Items)
+                {
+                    var item = cart.Items.FirstOrDefault(i => i.ProductId == line.ProductId);
+                    if (item is null) continue;
+                    item.Quantity -= line.Quantity;
+                    if (item.Quantity <= 0) cart.Items.Remove(item);
+                }
+                return StateChange.Changed;
+            }, ct);
         }
 
-        var repo = scopedServices.GetRequiredService<IDocumentRepository<Nakshatra.Shared.Models.Cart>>();
-        await ShoppingState.ChangeCartAsync(repo, order.UserId, false, cart =>
-        {
-            if (cart.Items.Count == 0) return StateChange.Unchanged;
-            foreach (var line in order.Items)
-            {
-                var item = cart.Items.FirstOrDefault(i => i.ProductId == line.ProductId);
-                if (item is null) continue;
-                item.Quantity -= line.Quantity;
-                if (item.Quantity <= 0) cart.Items.Remove(item);
-            }
-            return StateChange.Changed;
-        }, ct);
+        await scopedServices.GetRequiredService<CheckoutRecovery>().OrderPlacedAsync(order, DateTime.UtcNow, ct);
     }
 }

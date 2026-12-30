@@ -110,12 +110,12 @@ public class CartActivityConsumer(IEventSubscriber subscriber, IServiceProvider 
 
     protected override async Task HandleAsync(EventEnvelope envelope, IServiceProvider scopedServices, CancellationToken ct)
     {
-        if (envelope.As<CartItemAdded>() is not { UserId.Length: > 0, ProductId.Length: > 0 } added)
+        if (envelope.As<CartItemAdded>() is not { UserId.Length: > 0, ProductId.Length: > 0, OccurredAt: not null } added)
         {
             return;
         }
 
-        var day = DateTime.UtcNow.Date;
+        var day = added.OccurredAt.Value.UtcDateTime.Date;
         await scopedServices.GetRequiredService<IDocumentRepository<CartActivity>>().TryCreateAsync(new CartActivity
         {
             Id = $"{added.UserId}|{added.ProductId}|{day:yyyyMMdd}",
@@ -128,5 +128,6 @@ public class CartActivityConsumer(IEventSubscriber subscriber, IServiceProvider 
     private sealed record CartItemAdded(
         [property: JsonPropertyName("userId")] string? UserId,
         [property: JsonPropertyName("productId")] string? ProductId,
-        [property: JsonPropertyName("vendorId")] string? VendorId);
+        [property: JsonPropertyName("vendorId")] string? VendorId,
+        [property: JsonPropertyName("occurredAt")] DateTimeOffset? OccurredAt);
 }

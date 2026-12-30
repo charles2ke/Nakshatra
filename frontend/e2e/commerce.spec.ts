@@ -169,6 +169,38 @@ test('analytics starts a vendor on one vendor and is closed to customers', async
   await expect(page.getByTestId('analytics-page')).toHaveCount(0);
 });
 
+test('subscription polling retries a failed refresh until the pending charge settles', async ({ page }) => {
+  await mockAllApis(page);
+  await injectCustomerPersona(page);
+  const pending = {
+    id: 's1', userId: 'u1', productId: 'p1', productName: 'Silk Saree', quantity: 1, interval: 'Monthly', status: 'Active', discountPercent: 5,
+    shippingAddress: 'x', nextBillingAt: '2024-07-01T10:00:00Z', createdAt: '2024-06-01T10:00:00Z', pendingOrderId: 'o1', lastOrderId: '', lastError: '',
+  };
+  let phase: 'initial' | 'fail' | 'pending' | 'settled' = 'initial';
+  let refreshes = 0;
+  await page.route('**/api/subscriptions/user/u1', route => {
+    if (phase === 'initial') return route.fulfill({ json: [pending] });
+    refreshes++;
+    if (phase === 'fail') {
+      phase = 'pending';
+      return route.fulfill({ status: 503, json: { error: 'Temporarily unavailable' } });
+    }
+    if (phase === 'pending') {
+      phase = 'settled';
+      return route.fulfill({ json: [pending] });
+    }
+    return route.fulfill({ json: [{ ...pending, status: 'Paused', pendingOrderId: '', lastError: 'Charge failed' }] });
+  });
+  await page.goto('/subscriptions');
+  await expect(page.getByTestId('subscription-status-s1')).toHaveText('Active');
+  phase = 'fail';
+  await expect(page.getByTestId('subscription-status-s1')).toHaveText('Paused', { timeout: 20_000 });
+  await expect(page.getByTestId('subscription-error-s1')).toHaveText('Charge failed');
+  expect(refreshes).toBe(3);
+  await page.waitForTimeout(5_500);
+  expect(refreshes).toBe(3);
+});
+
 test('the gift card, subscription and analytics pages fit a phone', async ({ page }) => {
   await mockAllApis(page);
   await injectAdminPersona(page);

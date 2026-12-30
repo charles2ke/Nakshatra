@@ -105,8 +105,9 @@ public class TaxCalculator(IConfiguration configuration)
             return Result(Line("VAT", countryCode, Configured(countryCode, regionCode) ?? Configured(countryCode) ?? vat, everything));
         }
 
-        return countryCode.Length > 0 && Configured(countryCode) is { } configured
-            ? Result(Line("Tax", countryCode, configured, everything))
+        var regionalRate = Configured(countryCode, regionCode);
+        return countryCode.Length > 0 && (regionalRate ?? Configured(countryCode)) is { } configured
+            ? Result(Line("Tax", regionalRate.HasValue ? Place(countryCode, regionCode) : countryCode, configured, everything))
             // Destinations without a rate keep the default instead of silently charging no tax.
             : new TaxResult(string.Empty, string.Empty, new[] { DefaultLine(goods, decimals) });
     }

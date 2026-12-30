@@ -127,7 +127,8 @@ The shopping experience follows the familiar large-marketplace patterns:
   set `Portal:BaseUrl` to the portal's address). Nothing is sent once the order is paid.
 - **Analytics** — admins and vendors see sales, conversion, return rate and top products. The
   service counts only events it has received, so earlier orders are missing, and like the rest of
-  the API it does not authenticate callers.
+  the API it does not authenticate callers. Legacy cart events without an occurrence timestamp
+  are omitted because their activity date cannot be recovered.
 - **After purchase** — order search and status/time filters, estimated delivery on each order,
   *Buy it again*, and returns within 30 days of delivery: the fulfillment agent receives the
   return, which restocks the items and refunds the payment.
@@ -151,13 +152,16 @@ docker compose up --build
 Prerequisites: the .NET 11 SDK and Node.js 26, the versions the Docker images and the Pages
 workflow build with.
 
-Backend (any service; the gateway expects services on ports 5001–5014):
+Backend (any service; the gateway expects services on ports 5001–5015):
 
 ```bash
 dotnet build backend/Nakshatra.slnx
 dotnet run --project backend/src/Nakshatra.Gateway
 dotnet run --project backend/src/Nakshatra.Catalog.Service
 ```
+
+For analytics started without its launch profile, set its URL to `http://localhost:5015`
+to match the local gateway; containers configure port 8080 instead.
 
 Frontend (see [`frontend/README.md`](frontend/README.md) for details, including how to add a
 locale):

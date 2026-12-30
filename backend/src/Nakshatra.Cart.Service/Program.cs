@@ -48,7 +48,7 @@ app.MapPost("/api/cart/{userId}/items", async (
         CartLines.Add(cart.Items, product.Id, product.Name, product.Price, product.Currency, request.Quantity, product.VendorId);
         return StateChange.Changed;
     }, ct);
-    await publisher.PublishAsync(Topics.CartItemAdded, userId, new { userId, productId = product.Id, request.Quantity, vendorId = product.VendorId }, ct);
+    await publisher.PublishAsync(Topics.CartItemAdded, userId, new { userId, productId = product.Id, request.Quantity, vendorId = product.VendorId, occurredAt = DateTime.UtcNow }, ct);
 
     var alsoPurchased = (await recommendations.GetAlsoPurchasedAsync(product.Id, 4, ct))
         .Where(p => cart!.Items.All(i => i.ProductId != p.Id))
@@ -108,9 +108,10 @@ app.MapPost("/api/cart/{userId}/items/bulk", async (
         }
         return StateChange.Changed;
     }, ct);
+    var occurredAt = DateTime.UtcNow;
     foreach (var (product, quantity) in bundle)
     {
-        await publisher.PublishAsync(Topics.CartItemAdded, userId, new { userId, productId = product.Id, Quantity = quantity, vendorId = product.VendorId }, ct);
+        await publisher.PublishAsync(Topics.CartItemAdded, userId, new { userId, productId = product.Id, Quantity = quantity, vendorId = product.VendorId, occurredAt }, ct);
     }
 
     return Results.Ok(cart);
@@ -209,7 +210,7 @@ app.MapPost("/api/cart/{userId}/saved/{productId}/move-to-cart", async (
         return StateChange.Changed;
     }, ct);
     if (cart is null) return Results.NotFound();
-    await publisher.PublishAsync(Topics.CartItemAdded, userId, new { userId, productId, Quantity = quantity, vendorId }, ct);
+    await publisher.PublishAsync(Topics.CartItemAdded, userId, new { userId, productId, Quantity = quantity, vendorId, occurredAt = DateTime.UtcNow }, ct);
     return Results.Ok(cart);
 });
 
@@ -371,7 +372,7 @@ app.MapPost("/api/wishlist/{userId}/items/{productId}/move-to-cart", async (
         return removed == 0 ? StateChange.Unchanged : StateChange.Changed;
     }, ct) ?? new WishList { Id = userId, UserId = userId };
     if (added)
-        await publisher.PublishAsync(Topics.CartItemAdded, userId, new { userId, productId, Quantity = 1, vendorId = cart!.Items.FirstOrDefault(i => i.ProductId == productId)?.VendorId }, ct);
+        await publisher.PublishAsync(Topics.CartItemAdded, userId, new { userId, productId, Quantity = 1, vendorId = cart!.Items.FirstOrDefault(i => i.ProductId == productId)?.VendorId, occurredAt = DateTime.UtcNow }, ct);
 
     return Results.Ok(new { wishList = await CartLines.ToViewAsync(list, catalog, ct), cart });
 });
