@@ -9,6 +9,11 @@ import { useLocale } from '../i18n/LocaleContext';
 
 export default function GiftCardsPage() {
   const { currentUser } = usePersona();
+  return <GiftCardsContents key={currentUser ? `${currentUser.id}:${currentUser.persona}` : ''} />;
+}
+
+function GiftCardsContents() {
+  const { currentUser } = usePersona();
   const { t, formatCurrency, formatDay } = useLocale();
   const userId = currentUser?.id;
   // Both remember whose they are, so switching persona never shows someone else's cards or code.
