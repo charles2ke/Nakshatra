@@ -72,8 +72,8 @@ public class TaxCalculator(IConfiguration configuration)
 
         if (countryCode == "US")
         {
-            var rate = Configured(countryCode, regionCode)
-                ?? (UsStates.TryGetValue(regionCode, out var state) ? state : Configured(countryCode) ?? DefaultRate);
+            var rate = Configured(countryCode, regionCode) ?? Configured(countryCode)
+                ?? (UsStates.TryGetValue(regionCode, out var state) ? state : DefaultRate);
             return Result(Line("Sales tax", Place(countryCode, regionCode), rate, goods));
         }
 
