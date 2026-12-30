@@ -1,5 +1,7 @@
 # Nakshatra
 
+[![Sponsor](https://img.shields.io/badge/Sponsor-charles2ke-ea4aaa?logo=githubsponsors)](https://github.com/sponsors/charles2ke)
+
 Nakshatra is an online shopping platform: a .NET 11 microservice backend behind a single API
 gateway, plus a React + TypeScript portal for customers, vendors, admins and fulfillment agents.
 
