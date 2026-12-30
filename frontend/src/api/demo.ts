@@ -1182,9 +1182,19 @@ on('POST', 'payments/methods', (_s, { body }) => {
 const plainCode = (code: unknown) => String(code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 const findGiftCard = (s: DemoState, code: unknown) => s.giftCards.find(c => plainCode(c.code) === plainCode(code)) ?? fail(404, 'Gift card was not found.');
 const giftCardView = ({ code: _code, ...card }: StoredGiftCard): GiftCard => card;
+function randomIntExclusive(maxExclusive: number) {
+  if (!Number.isInteger(maxExclusive) || maxExclusive <= 0) fail(500, 'Invalid random bound.');
+  const limit = Math.floor(0x1_0000_0000 / maxExclusive) * maxExclusive;
+  const bucket = new Uint32Array(1);
+  while (true) {
+    crypto.getRandomValues(bucket);
+    const n = bucket[0]!;
+    if (n < limit) return n % maxExclusive;
+  }
+}
 function newGiftCardCode() {
   const alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
-  const characters = [...crypto.getRandomValues(new Uint8Array(16))].map(n => alphabet[n % alphabet.length]).join('');
+  const characters = Array.from({ length: 16 }, () => alphabet[randomIntExclusive(alphabet.length)]).join('');
   return `NKGC-${characters.match(/.{4}/g)!.join('-')}`;
 }
 on('POST', 'gift-cards', (s, { body }) => {
