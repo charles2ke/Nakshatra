@@ -17,8 +17,9 @@ builder.Services.AddHostedService<PaymentStreamConsumer>();
 builder.Services.AddHostedService<SubscriptionWorker>();
 
 var app = builder.Build();
-// Bad exchange rates stop the service at start-up instead of failing the first checkout.
+// Bad rates stop the service at start-up instead of failing the first checkout.
 app.Services.GetRequiredService<CurrencyConverter>();
+app.Services.GetRequiredService<TaxCalculator>();
 app.UseNakshatraDefaults("order-service");
 
 // Prices a checkout without placing it: item subtotal, coupon, delivery options, gift wrap and tax.

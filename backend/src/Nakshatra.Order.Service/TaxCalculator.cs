@@ -1,3 +1,4 @@
+using System.Globalization;
 using Nakshatra.Shared.Models;
 
 public record TaxResult(string Country, string Region, IReadOnlyList<TaxLine> Lines)
@@ -52,6 +53,24 @@ public class TaxCalculator(IConfiguration configuration)
 
     /// <summary>State the Indian seller is registered in: sales within it are taxed as CGST + SGST, others as IGST.</summary>
     private readonly string _indiaSellerState = NormalizeRegion("IN", configuration["Tax:IndiaSellerState"] ?? "KA");
+    private readonly Dictionary<string, decimal> _rates = ReadRates(configuration);
+
+    private static Dictionary<string, decimal> ReadRates(IConfiguration configuration)
+    {
+        var rates = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        foreach (var setting in configuration.GetSection("Tax:Rates").GetChildren())
+        {
+            if (!decimal.TryParse(setting.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var rate)
+                || rate is < 0m or > 1m)
+            {
+                throw new InvalidOperationException($"{setting.Path} must be a fraction between 0 and 1 (for example, 0.19 for 19%).");
+            }
+
+            rates.Add(setting.Key, rate);
+        }
+
+        return rates;
+    }
 
     public TaxResult Calculate(string? country, string? region, decimal goods, decimal services, int decimals)
     {
@@ -121,10 +140,16 @@ public class TaxCalculator(IConfiguration configuration)
         Amount = Math.Round(goods * DefaultRate, decimals)
     };
 
-    private decimal? Configured(string country, string? region = null) =>
-        region is null
-            ? configuration.GetValue<decimal?>($"Tax:Rates:{country}")
-            : region.Length == 0 ? null : configuration.GetValue<decimal?>($"Tax:Rates:{country}-{region}");
+    private decimal? Configured(string country, string? region = null)
+    {
+        if (region is { Length: 0 })
+        {
+            return null;
+        }
+
+        var key = region is null ? country : $"{country}-{region}";
+        return _rates.TryGetValue(key, out var rate) ? rate : null;
+    }
 
     private static string Place(string country, string region) => region.Length > 0 ? $"{country}-{region}" : country;
 

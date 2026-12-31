@@ -115,7 +115,8 @@ The shopping experience follows the familiar large-marketplace patterns:
   them, in units per US dollar).
 - **Tax and invoices** — checkout and invoices itemise tax for the destination (US state sales tax,
   VAT, Indian GST, Canadian GST/HST/PST). The built-in rates are simplified and are not tax advice:
-  check them, and override them with `Tax:Rates:<COUNTRY>[-REGION]`, before real sales.
+  check them, and override them with `Tax:Rates:<COUNTRY>[-REGION]`, before real sales. Rates are
+  fractions from `0` to `1`, such as `0.19` for 19%.
 - **Gift cards** — buy one, look up its balance, pay all or part of an order with it, and get
   refunds back on it. The code is shown only once, when the card is bought.
 - **Subscriptions** — subscribe to a product at a discount, with automatic orders and billing;

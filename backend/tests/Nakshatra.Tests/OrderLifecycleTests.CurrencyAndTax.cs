@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Nakshatra.Shared;
 using Nakshatra.Shared.Http;
@@ -8,12 +9,53 @@ using Nakshatra.Shared.Models;
 using BillingService = Nakshatra.Billing.Service.ServiceMarker;
 using CatalogService = Nakshatra.Catalog.Service.ServiceMarker;
 using OrderEntity = Nakshatra.Shared.Models.Order;
+using OrderService = Nakshatra.Order.Service.ServiceMarker;
 
 namespace Nakshatra.Tests;
 
 /// <summary>Paying for mixed-currency carts in one currency, and itemised taxes per destination.</summary>
 public partial class OrderLifecycleTests
 {
+    [Theory]
+    [InlineData("-0.01")]
+    [InlineData("1.01")]
+    [InlineData("19")]
+    [InlineData("invalid")]
+    public void Invalid_tax_rates_are_rejected(string value)
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Tax:Rates:DE"] = value })
+            .Build();
+
+        var error = Assert.Throws<InvalidOperationException>(() => new TaxCalculator(configuration));
+        Assert.Contains("Tax:Rates:DE", error.Message);
+    }
+
+    [Fact]
+    public void Invalid_tax_rate_prevents_order_service_startup()
+    {
+        using var host = TestHosts.Create<OrderService>().WithWebHostBuilder(builder =>
+            builder.ConfigureAppConfiguration((_, config) =>
+                config.AddInMemoryCollection(new Dictionary<string, string?> { ["Tax:Rates:DE"] = "19" })));
+
+        var error = Assert.Throws<InvalidOperationException>(() => host.CreateClient());
+        Assert.Contains("Tax:Rates:DE", error.Message);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("1")]
+    [InlineData("0.19")]
+    public void Valid_tax_rate_fractions_are_applied(string value)
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Tax:Rates:DE"] = value })
+            .Build();
+
+        var line = Assert.Single(new TaxCalculator(configuration).Calculate("DE", null, 100m, 0m, 2).Lines);
+        Assert.Equal(decimal.Parse(value, System.Globalization.CultureInfo.InvariantCulture), line.Rate);
+    }
+
     [Fact]
     public void Regional_tax_override_is_used_for_country_without_built_in_rates()
     {
