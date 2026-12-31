@@ -6,6 +6,8 @@ using Nakshatra.Shared;
 using Nakshatra.Shared.Http;
 using Nakshatra.Shared.Messaging;
 using Nakshatra.Shared.Models;
+using Nakshatra.Shared.Storage;
+using Nakshatra.Payment.Service;
 using CatalogService = Nakshatra.Catalog.Service.ServiceMarker;
 using OrderEntity = Nakshatra.Shared.Models.Order;
 using PaymentService = Nakshatra.Payment.Service.ServiceMarker;
@@ -15,6 +17,25 @@ namespace Nakshatra.Tests;
 /// <summary>Gift cards: purchase, partial redemption, balance lookup, reversal and refund, with the ledger behind them.</summary>
 public partial class OrderLifecycleTests
 {
+    [Fact]
+    public async Task Gift_card_payment_persists_recoverable_attempt_progress()
+    {
+        var order = TestHosts.AwaitingPayment(50);
+        using var payments = TestHosts.PaymentServiceFor(order);
+        using var client = payments.CreateClient();
+        var code = await BuyGiftCardAsync(client, order.UserId, 50);
+
+        Assert.Equal(HttpStatusCode.Created, (await PayAsync(client, order, null, code, method: "GiftCard")).StatusCode);
+
+        var attempt = await payments.Services.GetRequiredService<IDocumentRepository<PaymentAttempt>>().GetAsync(order.Id);
+        Assert.NotNull(attempt);
+        Assert.NotEmpty(attempt.GiftCardId);
+        Assert.NotEmpty(attempt.GiftPaymentId);
+        Assert.True(attempt.GiftCardDebited);
+        Assert.True(attempt.GiftPaymentRecorded);
+        Assert.Equal(50m, attempt.GiftCardAmount);
+    }
+
     [Fact]
     public async Task Gift_cards_pay_part_of_an_order_and_are_refunded_when_it_is_cancelled()
     {

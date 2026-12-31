@@ -51,6 +51,10 @@ public class Subscription : IEntity
     public string? PaymentCustomerId { get; set; }
     [JsonIgnore]
     public long Revision { get; set; }
+    [JsonIgnore]
+    public string PlacementClaimId { get; set; } = string.Empty;
+    [JsonIgnore]
+    public DateTime PlacementClaimAt { get; set; }
 
     public string CycleOrderId => $"{Id}-{Cycle}";
 
@@ -142,6 +146,8 @@ public class SubscriptionBilling(
             NextBillingAt = NextAfter(now, request.Interval.Value, now)
         };
         subscription.PendingOrderId = subscription.CycleOrderId;
+        subscription.PlacementClaimId = Guid.NewGuid().ToString("N");
+        subscription.PlacementClaimAt = now;
         await subscriptions.TryCreateAsync(subscription, ct);
 
         Order? order = null;
@@ -184,7 +190,18 @@ public class SubscriptionBilling(
             {
                 if (subscription.PendingOrderId.Length > 0)
                 {
-                    await FollowUpAsync(subscription, now, ct);
+                    if (await orders.GetAsync(subscription.PendingOrderId, ct) is not null)
+                    {
+                        await FollowUpAsync(subscription, now, ct);
+                    }
+                    else
+                    {
+                        var (claimed, current) = await TryClaimPlacementAsync(subscription, now, ct);
+                        if (claimed)
+                        {
+                            await FollowUpAsync(current!, now, ct);
+                        }
+                    }
                 }
                 else
                 {
@@ -208,6 +225,8 @@ public class SubscriptionBilling(
             }
 
             s.PendingOrderId = string.Empty;
+            s.PlacementClaimId = string.Empty;
+            s.PlacementClaimAt = default;
             s.LastError = string.Empty;
             return true;
         }, ct);
@@ -243,6 +262,8 @@ public class SubscriptionBilling(
             }
 
             s.PendingOrderId = string.Empty;
+            s.PlacementClaimId = string.Empty;
+            s.PlacementClaimAt = default;
             s.LastError = reason;
             if (s.Status == SubscriptionStatus.Active)
             {
@@ -289,22 +310,11 @@ public class SubscriptionBilling(
 
     private async Task RenewAsync(Subscription due, DateTime now, CancellationToken ct)
     {
-        // Claiming the cycle first means only one instance continues, and a crash leaves a pending order to follow up.
-        var claimed = await ChangeAsync(due.Id, s =>
+        // Claiming the cycle first means only one instance continues, and a crash leaves a recoverable pending order.
+        var (claimed, current) = await TryRenewAsync(due, now, ct);
+        if (claimed)
         {
-            if (s.Status != SubscriptionStatus.Active || s.PendingOrderId.Length > 0 || s.NextBillingAt > now)
-            {
-                return false;
-            }
-
-            s.Cycle++;
-            s.PendingOrderId = s.CycleOrderId;
-            s.NextBillingAt = NextAfter(s.AnchorAt, s.Interval, now);
-            return true;
-        }, ct);
-        if (claimed is not null && claimed.PendingOrderId.Length > 0)
-        {
-            await FollowUpAsync(claimed, now, ct);
+            await FollowUpAsync(current!, now, ct);
         }
     }
 
@@ -356,8 +366,15 @@ public class SubscriptionBilling(
             {
                 return false;
             }
+            if (subscription.PlacementClaimId.Length > 0
+                && s.PlacementClaimId != subscription.PlacementClaimId)
+            {
+                return false;
+            }
 
             s.PendingOrderId = string.Empty;
+            s.PlacementClaimId = string.Empty;
+            s.PlacementClaimAt = default;
             s.LastError = error;
             s.NextBillingAt = now + OrderRetryDelay;
             return true;
@@ -389,6 +406,69 @@ public class SubscriptionBilling(
             subscription.PaymentMethodToken,
             subscription.PaymentCustomerId
         }, ct);
+
+    private static readonly TimeSpan PlacementClaimLease = TimeSpan.FromMinutes(5);
+
+    private async Task<(bool Claimed, Subscription? Subscription)> TryRenewAsync(
+        Subscription due, DateTime now, CancellationToken ct)
+    {
+        while (await subscriptions.GetAsync(due.Id, ct) is { } current)
+        {
+        if (current.Status != SubscriptionStatus.Active
+            || current.PendingOrderId.Length > 0
+            || current.NextBillingAt > now)
+        {
+            return (false, null);
+        }
+
+        var next = current.Copy();
+        next.Cycle++;
+        next.PendingOrderId = next.CycleOrderId;
+        next.NextBillingAt = NextAfter(next.AnchorAt, next.Interval, now);
+        next.PlacementClaimId = Guid.NewGuid().ToString("N");
+        next.PlacementClaimAt = now;
+        next.Revision = current.Revision + 1;
+
+        if (await subscriptions.TryReplaceAsync(s => s.Id == due.Id && s.Revision == current.Revision, next, ct))
+        {
+            return (true, next);
+        }
+        }
+
+        return (false, null);
+    }
+
+    private async Task<(bool Claimed, Subscription? Subscription)> TryClaimPlacementAsync(
+        Subscription subscription, DateTime now, CancellationToken ct)
+    {
+        while (await subscriptions.GetAsync(subscription.Id, ct) is { } current)
+        {
+        if (current.Status == SubscriptionStatus.Cancelled
+            || current.PendingOrderId != subscription.PendingOrderId)
+        {
+            return (false, null);
+        }
+
+        if (current.PlacementClaimId.Length > 0
+            && current.PlacementClaimAt != default
+            && current.PlacementClaimAt + PlacementClaimLease > now)
+        {
+            return (false, null);
+        }
+
+        var next = current.Copy();
+        next.PlacementClaimId = Guid.NewGuid().ToString("N");
+        next.PlacementClaimAt = now;
+        next.Revision = current.Revision + 1;
+
+        if (await subscriptions.TryReplaceAsync(s => s.Id == subscription.Id && s.Revision == current.Revision, next, ct))
+        {
+            return (true, next);
+        }
+        }
+
+        return (false, null);
+    }
 
     /// <summary>Applies a change unless it declines, retrying on concurrent writes. Returns the current document.</summary>
     private async Task<Subscription?> ChangeAsync(string id, Func<Subscription, bool> change, CancellationToken ct)

@@ -57,6 +57,18 @@ public partial class OrderLifecycleTests
     }
 
     [Fact]
+    public void Tax_rate_configuration_rejects_invalid_fractional_values()
+    {
+        foreach (var value in new[] { "-0.01", "1.01", "19", "not-a-rate" })
+        {
+            var configuration = new ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?> { ["Tax:Rates:US"] = value })
+                .Build();
+            Assert.Throws<InvalidOperationException>(() => new TaxCalculator(configuration));
+        }
+    }
+
+    [Fact]
     public void Regional_tax_override_is_used_for_country_without_built_in_rates()
     {
         var configuration = new ConfigurationBuilder()

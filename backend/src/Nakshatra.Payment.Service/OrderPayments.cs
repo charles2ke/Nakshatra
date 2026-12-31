@@ -85,12 +85,6 @@ public class OrderPayments(
                 : "The gift card does not cover this order. Choose another payment method for the rest.");
         }
 
-        if (!await attempts.TryCreateAsync(new PaymentAttempt { Id = order.Id }, ct))
-        {
-            return ChargeOutcome.Error(StatusCodes.Status409Conflict, "This order already has a payment attempt in progress or has been paid.");
-        }
-
-        // The gift card goes first: it can always be given back, while a card charge would need a refund.
         Shared.Models.Payment? giftPayment = null;
         if (giftCard is not null)
         {
@@ -99,10 +93,53 @@ public class OrderPayments(
             giftPayment.MaskedInstrument = $"Gift card ****{giftCard.Last4}";
             giftPayment.Provider = GiftCardProvider;
             giftPayment.ProviderReference = giftCard.Id;
-            if (!await giftCards.RedeemAsync(giftCard.Id, giftCardAmount, order.Id, giftPayment.Id, CancellationToken.None))
+        }
+
+        var providerPaymentId = $"provider-{order.Id}";
+        var intended = new PaymentAttempt
+        {
+            Id = order.Id,
+            GiftCardId = giftCard?.Id ?? string.Empty,
+            GiftCardAmount = giftCardAmount,
+            GiftPaymentId = giftPayment?.Id ?? string.Empty,
+            ProviderPaymentId = providerPaymentId
+        };
+
+        var attempt = await attempts.GetAsync(order.Id, ct);
+        if (attempt is null)
+        {
+            if (!await attempts.TryCreateAsync(intended, ct))
             {
-                await attempts.DeleteAsync(order.Id, CancellationToken.None);
-                return ChargeOutcome.Error(StatusCodes.Status409Conflict, "The gift card balance changed and no longer covers this amount.");
+                attempt = await attempts.GetAsync(order.Id, ct);
+            }
+            else
+            {
+                attempt = intended;
+            }
+        }
+        if (attempt is null
+            || attempt.GiftCardId != intended.GiftCardId
+            || attempt.GiftCardAmount != intended.GiftCardAmount)
+        {
+            return ChargeOutcome.Error(StatusCodes.Status409Conflict, "This order already has a payment attempt in progress or has been paid.");
+        }
+        if (giftPayment is not null && attempt.GiftPaymentId.Length > 0)
+        {
+            giftPayment.Id = attempt.GiftPaymentId;
+        }
+
+        // The gift card goes first: it can always be given back, while a card charge would need a refund.
+        if (giftPayment is not null)
+        {
+            if (!attempt.GiftCardDebited)
+            {
+                if (!await giftCards.RedeemAsync(giftCard!.Id, giftCardAmount, order.Id, giftPayment.Id, CancellationToken.None))
+                {
+                    await attempts.DeleteAsync(order.Id, CancellationToken.None);
+                    return ChargeOutcome.Error(StatusCodes.Status409Conflict, "The gift card balance changed and no longer covers this amount.");
+                }
+                attempt.GiftCardDebited = true;
+                await attempts.UpsertAsync(attempt, CancellationToken.None);
             }
         }
 
@@ -122,6 +159,7 @@ public class OrderPayments(
             }
 
             payment = NewPayment(order, remainder, method);
+            payment.Id = attempt.ProviderPaymentId;
             payment.MaskedInstrument = result.MaskedInstrument;
             payment.Status = result.Approved ? PaymentStatus.Captured : PaymentStatus.Failed;
             payment.FailureReason = result.FailureReason;
@@ -137,12 +175,22 @@ public class OrderPayments(
         // Money has moved, so the shopper going away must not stop it from being recorded.
         if (giftPayment is not null)
         {
-            await payments.UpsertAsync(giftPayment, CancellationToken.None);
+            if (!attempt.GiftPaymentRecorded)
+            {
+                await payments.UpsertAsync(giftPayment, CancellationToken.None);
+                attempt.GiftPaymentRecorded = true;
+                await attempts.UpsertAsync(attempt, CancellationToken.None);
+            }
         }
 
         if (payment is not null)
         {
-            await payments.UpsertAsync(payment, CancellationToken.None);
+            if (!attempt.ProviderPaymentRecorded)
+            {
+                await payments.UpsertAsync(payment, CancellationToken.None);
+                attempt.ProviderPaymentRecorded = true;
+                await attempts.UpsertAsync(attempt, CancellationToken.None);
+            }
         }
 
         // One event per order, even when two instruments paid for it.
