@@ -16,6 +16,21 @@ namespace Nakshatra.Tests;
 /// <summary>Paying for mixed-currency carts in one currency, and itemised taxes per destination.</summary>
 public partial class OrderLifecycleTests
 {
+    [Fact]
+    public void Checkout_money_rounds_base_amounts_even_when_the_rate_is_one()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Currency:Rates:JPY"] = "1" })
+            .Build();
+        var converter = new CurrencyConverter(configuration);
+
+        Assert.Equal(0, CheckoutMoney.Unconverted("jpy").Decimals);
+        Assert.Equal(4m, CheckoutMoney.Unconverted("jpy").FromBase(3.99m));
+        Assert.Equal(4m, converter.MoneyFor("JPY").FromBase(3.99m));
+        Assert.Equal(1.01m, CheckoutMoney.Unconverted("USD").FromBase(1.005m));
+        Assert.Equal(4.99m, CheckoutMoney.Unconverted("USD").FromBase(4.99m));
+    }
+
     [Theory]
     [InlineData("-0.01")]
     [InlineData("1.01")]
@@ -150,6 +165,42 @@ public partial class OrderLifecycleTests
         var unknown = await Quote("XYZ");
         Assert.Equal(HttpStatusCode.BadRequest, unknown.StatusCode);
         Assert.Contains("XYZ", await unknown.Content.ReadAsStringAsync());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("jpy")]
+    public async Task Unconverted_yen_checkout_rounds_fees_discounts_and_tax(string? currency)
+    {
+        using var catalog = TestHosts.Create<CatalogService>();
+        using var orders = OrderServiceUsing(catalog);
+        using var catalogClient = catalog.CreateClient();
+        using var client = orders.CreateClient();
+        var product = await CreateProductAsync(catalogClient, stock: 5, currency: "JPY");
+        var checkout = new
+        {
+            userId = $"user-{Guid.NewGuid():N}",
+            items = new[] { new { productId = product.Id, quantity = 1 } },
+            currency,
+            couponCode = "WELCOME10",
+            deliverySpeed = "Expedited",
+            giftWrap = true
+        };
+
+        var quoteResponse = await client.PostAsJsonAsync("/api/orders/quote", checkout);
+        Assert.Equal(HttpStatusCode.OK, quoteResponse.StatusCode);
+        var quote = await quoteResponse.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(10m, quote.GetProperty("discount").GetDecimal());
+        Assert.Equal(10m, quote.GetProperty("shippingFee").GetDecimal());
+        Assert.Equal(4m, quote.GetProperty("giftWrapFee").GetDecimal());
+        Assert.Equal(7m, quote.GetProperty("tax").GetDecimal());
+        Assert.Equal(111m, quote.GetProperty("total").GetDecimal());
+
+        var response = await client.PostAsJsonAsync("/api/orders", checkout);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var order = (await response.Content.ReadFromJsonAsync<OrderEntity>(ServiceDefaults.JsonOptions))!;
+        Assert.Equal(111m, order.Total);
+        Assert.Equal(quote.GetProperty("total").GetDecimal(), order.Total);
     }
 
     [Theory]

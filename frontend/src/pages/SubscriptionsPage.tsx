@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
@@ -15,6 +15,11 @@ const REFRESH_MS = 5000;
 
 export default function SubscriptionsPage() {
   const { currentUser } = usePersona();
+  return <SubscriptionsContents key={currentUser ? `${currentUser.id}:${currentUser.persona}` : ''} />;
+}
+
+function SubscriptionsContents() {
+  const { currentUser } = usePersona();
   const { t, formatDay, formatNumber } = useLocale();
   const [searchParams, setSearchParams] = useSearchParams();
   const productId = searchParams.get('product');
@@ -23,6 +28,12 @@ export default function SubscriptionsPage() {
   const [loaded, setLoaded] = useState<{ userId: string; subscriptions: Subscription[] } | null>(null);
   const [error, setError] = useState('');
   const [busyId, setBusyId] = useState('');
+  const active = useRef(false);
+
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
 
   const load = useCallback(async (owner: string) => {
     const subscriptions = await getSubscriptions(owner);
@@ -79,7 +90,11 @@ export default function SubscriptionsPage() {
           userId={currentUser.id}
           productId={productId}
           initialQuantity={Math.min(100, Math.max(1, Math.floor(Number(searchParams.get('qty'))) || 1))}
-          onCreated={() => { setSearchParams({}, { replace: true }); load(currentUser.id).catch(e => setError(errorMessage(e))); }}
+          onCreated={() => {
+            if (!active.current) return;
+            setSearchParams({}, { replace: true });
+            load(currentUser.id).catch(e => setError(errorMessage(e)));
+          }}
         />
       )}
       {subscriptions.length === 0 && !productId && <div className="empty-state" data-testid="subscriptions-empty">{t('subscriptions.empty')}</div>}

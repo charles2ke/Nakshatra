@@ -4,7 +4,9 @@ import type { TaxLine } from './client';
 /** Units per US dollar. */
 export const RATES: Record<string, number> = { AUD: 1.52, CAD: 1.37, CNY: 7.15, EUR: 0.92, GBP: 0.78, INR: 84, JPY: 150, USD: 1 };
 
-export const decimalsOf = (currency: string) => (['JPY', 'KRW', 'VND', 'CLP'].includes(currency.toUpperCase()) ? 0 : 2);
+export const decimalsOf = (currency: string) =>
+  (['BIF', 'CLP', 'DJF', 'GNF', 'JPY', 'KMF', 'KRW', 'MGA', 'PYG', 'RWF', 'UGX', 'VND', 'VUV', 'XAF', 'XOF', 'XPF']
+    .includes(currency.toUpperCase()) ? 0 : 2);
 
 /** Rounds halves away from zero; the small nudge undoes binary fractions such as 1.005 being stored as 1.00499…. */
 export const roundTo = (n: number, decimals: number) =>
@@ -16,7 +18,10 @@ export const roundTo = (n: number, decimals: number) =>
  */
 export interface Money { currency: string; decimals: number; fromBase: (amount: number) => number }
 
-export const unconverted = (currency: string): Money => ({ currency, decimals: 2, fromBase: amount => amount });
+export const unconverted = (currency: string): Money => {
+  const decimals = decimalsOf(currency);
+  return { currency, decimals, fromBase: amount => roundTo(amount, decimals) };
+};
 export function moneyFor(currency: string): Money {
   const decimals = decimalsOf(currency);
   return { currency, decimals, fromBase: amount => roundTo(amount * RATES[currency], decimals) };

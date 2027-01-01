@@ -1,6 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import path from 'path';
-import type { AppNotification, InventoryItem, Invoice, Order, Payment, Product, SupplyChainTrace, WishList } from '../src/api/client';
+import type { AppNotification, CheckoutQuote, InventoryItem, Invoice, Order, Payment, Product, SupplyChainTrace, WishList } from '../src/api/client';
 
 // Runs against the dev server started with VITE_DEMO_MODE=true (the "demo" project in playwright.config.ts),
 // the way the GitHub Pages site is built: nothing is mocked here and no backend is running.
@@ -236,6 +236,31 @@ const editState = (page: Page, edit: string) => page.evaluate(source => {
   new Function('s', source)(state);
   localStorage.setItem(key, JSON.stringify(state));
 }, edit);
+
+test('single-currency checkout uses the currency precision for fees and tax', async ({ page }) => {
+  await page.goto('/');
+  const product = await demoCall<Product>(page, '/api/products/prod-mug');
+  const checkout = {
+    userId: 'user-customer', items: [{ productId: product.id, quantity: 1 }],
+    couponCode: 'WELCOME10', deliverySpeed: 'Expedited', giftWrap: true,
+  };
+  await demoCall(page, `/api/products/${product.id}`, 'PUT', { ...product, price: 101, currency: 'JPY' });
+  for (const currency of [undefined, 'jpy']) {
+    const body = { ...checkout, currency };
+    const quote = await demoCall<CheckoutQuote>(page, '/api/orders/quote', 'POST', body);
+    expect(quote).toMatchObject({ discount: 10, shippingFee: 10, giftWrapFee: 4, tax: 7, total: 112 });
+    const order = await demoCall<Order>(page, '/api/orders', 'POST', body);
+    expect(order.total).toBe(quote.total);
+  }
+
+  await demoCall(page, `/api/products/${product.id}`, 'PUT', { ...product, price: 101, currency: 'XOF' });
+  const westAfricanFranc = await demoCall<CheckoutQuote>(page, '/api/orders/quote', 'POST', checkout);
+  expect(westAfricanFranc).toMatchObject({ discount: 10, shippingFee: 10, giftWrapFee: 4, tax: 7, total: 112 });
+
+  await demoCall(page, `/api/products/${product.id}`, 'PUT', { ...product, price: 101, currency: 'USD' });
+  const dollars = await demoCall<CheckoutQuote>(page, '/api/orders/quote', 'POST', checkout);
+  expect(dollars).toMatchObject({ discount: 10.1, shippingFee: 9.99, giftWrapFee: 3.99, tax: 7.27, total: 112.15 });
+});
 
 test('a mixed-currency cart is converted, taxed by destination, paid and invoiced', async ({ page }) => {
   await page.goto('/');

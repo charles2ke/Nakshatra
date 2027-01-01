@@ -7,9 +7,9 @@ using Nakshatra.Shared.Models;
 /// </summary>
 public record CheckoutMoney(string Currency, decimal BaseRate, int Decimals)
 {
-    public static CheckoutMoney Unconverted(string currency) => new(currency, 1m, 2);
+    public static CheckoutMoney Unconverted(string currency) => new(currency, 1m, CurrencyConverter.DecimalsOf(currency));
 
-    public decimal FromBase(decimal amount) => BaseRate == 1m ? amount : CurrencyConverter.Round(amount * BaseRate, Decimals);
+    public decimal FromBase(decimal amount) => CurrencyConverter.Round(amount * BaseRate, Decimals);
 }
 
 /// <summary>
