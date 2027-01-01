@@ -12,11 +12,13 @@ public class OrderFact : IEntity
     public string UserId { get; set; } = string.Empty;
     public string Currency { get; set; } = string.Empty;
     public DateTime CreatedAt { get; set; }
-    /// <summary>Length of the order history this was taken from; an order only ever gains entries.</summary>
+    /// <summary>Greatest observed order history length, used to select the latest order details.</summary>
     public int Version { get; set; }
+    public string? Revision { get; set; }
     public bool Paid { get; set; }
     public bool Delivered { get; set; }
     public bool Returned { get; set; }
+    public bool RevenueReversed { get; set; }
     /// <summary>Paid for, but the money went back because the order was cancelled or returned.</summary>
     public bool Refunded { get; set; }
     public List<OrderFactLine> Lines { get; set; } = new();
@@ -25,6 +27,7 @@ public class OrderFact : IEntity
     {
         bool Reached(OrderStatus status) => order.Status == status || order.History.Any(h => h.Status == status);
         var paid = Reached(OrderStatus.Paid) || order.HasShipped();
+        var revenueReversed = Reached(OrderStatus.Cancelled) || Reached(OrderStatus.Returned);
         return new OrderFact
         {
             Id = order.Id,
@@ -35,7 +38,8 @@ public class OrderFact : IEntity
             Paid = paid,
             Delivered = Reached(OrderStatus.Delivered),
             Returned = Reached(OrderStatus.ReturnRequested) || Reached(OrderStatus.Returned),
-            Refunded = paid && order.Status is (OrderStatus.Cancelled or OrderStatus.Returned),
+            RevenueReversed = revenueReversed,
+            Refunded = paid && revenueReversed,
             Lines = order.Items.Select(i => new OrderFactLine
             {
                 ProductId = i.ProductId,
@@ -44,6 +48,28 @@ public class OrderFact : IEntity
                 Quantity = i.Quantity,
                 Amount = i.Price * i.Quantity
             }).ToList()
+        };
+    }
+
+    public static OrderFact Merge(OrderFact current, OrderFact incoming)
+    {
+        var latest = incoming.Version > current.Version ? incoming : current;
+        var paid = current.Paid || incoming.Paid;
+        var revenueReversed = current.RevenueReversed || current.Refunded || incoming.RevenueReversed || incoming.Refunded;
+        return new OrderFact
+        {
+            Id = latest.Id,
+            UserId = latest.UserId,
+            Currency = latest.Currency,
+            CreatedAt = latest.CreatedAt,
+            Version = latest.Version,
+            Revision = Guid.NewGuid().ToString("N"),
+            Paid = paid,
+            Delivered = current.Delivered || incoming.Delivered,
+            Returned = current.Returned || incoming.Returned,
+            RevenueReversed = revenueReversed,
+            Refunded = paid && revenueReversed,
+            Lines = latest.Lines
         };
     }
 }
@@ -81,10 +107,20 @@ public abstract class OrderFactConsumer(IEventSubscriber subscriber, IServicePro
 
         var facts = scopedServices.GetRequiredService<IDocumentRepository<OrderFact>>();
         var fact = OrderFact.From(order);
-        if (!await facts.TryCreateAsync(fact, ct))
+        fact.Revision = Guid.NewGuid().ToString("N");
+        while (!await facts.TryCreateAsync(fact, ct))
         {
-            var (id, version) = (fact.Id, fact.Version);
-            await facts.TryReplaceAsync(f => f.Id == id && f.Version < version, fact, ct);
+            var current = await facts.GetAsync(fact.Id, ct);
+            if (current is null)
+            {
+                continue;
+            }
+
+            var (id, revision) = (current.Id, current.Revision);
+            if (await facts.TryReplaceAsync(f => f.Id == id && f.Revision == revision, OrderFact.Merge(current, fact), ct))
+            {
+                return;
+            }
         }
     }
 }

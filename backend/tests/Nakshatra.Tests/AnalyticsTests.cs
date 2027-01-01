@@ -1,6 +1,8 @@
 using System.Net;
 using System.Text.Json;
+using System.Linq.Expressions;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Nakshatra.Shared.Messaging;
 using Nakshatra.Shared.Models;
 using Nakshatra.Shared.Storage;
@@ -53,6 +55,66 @@ public class AnalyticsTests
         Assert.Equal(25m, Money(report.GetProperty("sales").EnumerateArray().Single(s => s.GetProperty("currency").GetString() == "EUR"), "net"));
         // Returned goods are not top sellers.
         Assert.Equal([25m, 40m], report.GetProperty("topProducts").EnumerateArray().Select(p => Money(p, "amount")).Order());
+    }
+
+    [Theory]
+    [InlineData(OrderStatus.Cancelled, false)]
+    [InlineData(OrderStatus.Cancelled, true)]
+    [InlineData(OrderStatus.Returned, false)]
+    [InlineData(OrderStatus.Returned, true)]
+    public async Task Concurrent_order_histories_preserve_payment_and_terminal_facts(OrderStatus terminal, bool terminalFirst)
+    {
+        using var analytics = TestHosts.Create<AnalyticsService>();
+        var facts = analytics.Services.GetRequiredService<IDocumentRepository<OrderFact>>();
+        var consumer = new TestOrderFactConsumer(
+            analytics.Services.GetRequiredService<IEventSubscriber>(), analytics.Services);
+        var paid = Order("anna", "USD", 40, OrderStatus.Paid);
+        var reversed = Order("anna", "USD", 40, paid.Id, terminal);
+
+        await consumer.HandleOrderAsync(terminalFirst ? reversed : paid);
+        await consumer.HandleOrderAsync(terminalFirst ? paid : reversed);
+
+        // A later longer branch and a stale repeated event must not erase either fact.
+        var longer = Order("anna", "USD", 40, paid.Id, OrderStatus.Paid, OrderStatus.Delivered);
+        await consumer.HandleOrderAsync(longer);
+        await consumer.HandleOrderAsync(reversed);
+
+        var fact = await facts.GetAsync(paid.Id);
+        Assert.NotNull(fact);
+        Assert.True(fact.Paid);
+        Assert.True(fact.Refunded);
+        Assert.True(fact.Delivered);
+        Assert.Equal(terminal == OrderStatus.Returned, fact.Returned);
+        Assert.Equal(longer.History.Count, fact.Version);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var report = AnalyticsReport.Build(today, today, _vendorId, [fact], []);
+        var sales = Assert.Single(report.Sales);
+        Assert.Equal(40m, sales.Gross);
+        Assert.Equal(40m, sales.Refunded);
+        Assert.Equal(0m, sales.Net);
+        Assert.Empty(report.TopProducts);
+    }
+
+    [Fact]
+    public async Task Concurrent_fact_updates_merge_with_legacy_facts()
+    {
+        using var analytics = TestHosts.Create<AnalyticsService>();
+        var facts = new ConcurrentFactRepository();
+        using var services = new ServiceCollection().AddSingleton<IDocumentRepository<OrderFact>>(facts).BuildServiceProvider();
+        var consumer = new TestOrderFactConsumer(
+            analytics.Services.GetRequiredService<IEventSubscriber>(), services);
+        var paid = Order("anna", "USD", 40, OrderStatus.Paid);
+        var cancelled = Order("anna", "USD", 40, paid.Id, OrderStatus.Cancelled);
+        var legacy = OrderFact.From(Order("anna", "USD", 40, paid.Id));
+        Assert.True(await facts.TryCreateAsync(legacy));
+
+        await Task.WhenAll(consumer.HandleOrderAsync(paid), consumer.HandleOrderAsync(cancelled));
+
+        var fact = await facts.GetAsync(paid.Id);
+        Assert.NotNull(fact);
+        Assert.True(fact.Paid);
+        Assert.True(fact.Refunded);
+        Assert.NotNull(fact.Revision);
     }
 
     [Fact]
@@ -114,6 +176,41 @@ public class AnalyticsTests
     }
 
     private static decimal Money(JsonElement element, string property) => element.GetProperty(property).GetDecimal();
+
+    private sealed class TestOrderFactConsumer : OrderFactConsumer
+    {
+        private readonly IServiceProvider _services;
+
+        public TestOrderFactConsumer(IEventSubscriber subscriber, IServiceProvider services)
+            : base(subscriber, services, NullLogger.Instance) => _services = services;
+
+        protected override string Topic => Topics.OrdersStatusChanged;
+
+        public Task HandleOrderAsync(OrderEntity order)
+            => HandleAsync(new EventEnvelope(Topic, order.Id, JsonSerializer.Serialize(order)), _services, CancellationToken.None);
+    }
+
+    private sealed class ConcurrentFactRepository : IDocumentRepository<OrderFact>
+    {
+        private readonly InMemoryDocumentRepository<OrderFact> _inner = new(Guid.NewGuid().ToString("N"));
+        private readonly TaskCompletionSource _bothReplacing = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _replacements;
+
+        public Task<IReadOnlyList<OrderFact>> ListAsync(CancellationToken ct = default) => _inner.ListAsync(ct);
+        public Task<OrderFact?> GetAsync(string id, CancellationToken ct = default) => _inner.GetAsync(id, ct);
+        public Task<IReadOnlyList<OrderFact>> FindAsync(Expression<Func<OrderFact, bool>> predicate, CancellationToken ct = default)
+            => _inner.FindAsync(predicate, ct);
+        public Task<OrderFact> UpsertAsync(OrderFact fact, CancellationToken ct = default) => _inner.UpsertAsync(fact, ct);
+        public Task<bool> TryCreateAsync(OrderFact fact, CancellationToken ct = default) => _inner.TryCreateAsync(fact, ct);
+        public Task<bool> DeleteAsync(string id, CancellationToken ct = default) => _inner.DeleteAsync(id, ct);
+
+        public async Task<bool> TryReplaceAsync(Expression<Func<OrderFact, bool>> predicate, OrderFact fact, CancellationToken ct = default)
+        {
+            if (Interlocked.Increment(ref _replacements) == 2) _bothReplacing.TrySetResult();
+            await _bothReplacing.Task.WaitAsync(ct);
+            return await _inner.TryReplaceAsync(predicate, fact, ct);
+        }
+    }
 
     private OrderEntity Order(string user, string currency, decimal price, params OrderStatus[] reached)
         => Order(user, currency, price, Guid.NewGuid().ToString("N"), reached);
