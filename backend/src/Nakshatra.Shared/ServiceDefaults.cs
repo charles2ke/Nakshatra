@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Json;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using MongoDB.Driver;
 using Nakshatra.Shared.Caching;
@@ -27,8 +28,8 @@ public static class ServiceDefaults
     };
 
     /// <summary>
-    /// Registers MongoDB, Redis and Kafka infrastructure. Any component without configuration
-    /// falls back to an in-process implementation so the service still starts and serves traffic.
+    /// Registers MongoDB, Redis and Kafka infrastructure. Unconfigured components use in-process
+    /// implementations; UseNakshatraDefaults rejects these fallbacks in Production.
     /// </summary>
     public static IServiceCollection AddNakshatraInfrastructure(this IServiceCollection services, IConfiguration configuration)
     {
@@ -175,7 +176,7 @@ public static class ServiceDefaults
 
     /// <summary>
     /// The in-process cache/store/bus fallbacks are per-instance, so they are only safe for a single
-    /// replica. Log loudly when a service starts without the shared infrastructure configured.
+    /// replica. Reject them in Production and log a warning in other environments.
     /// </summary>
     private static void WarnAboutSingleInstanceFallbacks(WebApplication app, string serviceName)
     {
@@ -199,6 +200,12 @@ public static class ServiceDefaults
 
         if (fallbacks.Count > 0)
         {
+            if (app.Environment.IsProduction())
+            {
+                throw new InvalidOperationException(
+                    $"Production service {serviceName} cannot start with in-process fallbacks for {string.Join(", ", fallbacks)}. Configure shared infrastructure before starting the service.");
+            }
+
             logger.LogWarning(
                 "{Service} started with in-process fallbacks for {Fallbacks}. State is not shared between instances, so run a single replica until the shared infrastructure is configured.",
                 serviceName, string.Join(", ", fallbacks));
