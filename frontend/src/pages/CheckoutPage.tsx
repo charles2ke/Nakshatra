@@ -20,15 +20,8 @@ const NEW_ADDRESS = 'new';
 export default function CheckoutPage() {
   const { currentUser } = usePersona();
   const [searchParams] = useSearchParams();
-  const checkoutKey = JSON.stringify([
-    currentUser?.id ?? '',
-    currentUser?.persona ?? '',
-    searchParams.get('order') ?? '',
-    searchParams.get('buyNow') ?? '',
-    searchParams.get('qty') ?? '',
-  ]);
-
-  return <CheckoutContents key={checkoutKey} />;
+  const key = JSON.stringify([currentUser?.id, currentUser?.persona, searchParams.get('order'), searchParams.get('buyNow'), searchParams.get('qty')]);
+  return <CheckoutContents key={key} />;
 }
 
 function CheckoutContents() {

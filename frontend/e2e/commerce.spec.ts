@@ -149,6 +149,61 @@ test('a reminder for an order that was paid meanwhile opens the order instead', 
   await expect(page.getByTestId('order-detail-page')).toBeVisible();
 });
 
+test('checkout state is reset when the checkout target changes', async ({ page }) => {
+  await mockAllApis(page);
+  await injectCustomerPersona(page);
+  await page.route(`**/api/orders/${ORDER.id}`, route => route.fulfill({ json: AWAITING }));
+  let releaseOrder!: () => void;
+  const orderReady = new Promise<void>(resolve => { releaseOrder = resolve; });
+  await page.route('**/api/orders/other-order', async route => {
+    await orderReady;
+    await route.fulfill({ json: { ...AWAITING, id: 'other-order' } });
+  });
+  await page.route('**/api/orders/missing-order', route => route.fulfill({ status: 404, json: { detail: 'Order not found.' } }));
+  await page.route('**/api/gift-cards/balance', route => route.fulfill({ json: GIFT_CARD }));
+  await page.goto(`/checkout?order=${ORDER.id}`);
+  await page.getByTestId('card-number').fill('4242424242424242');
+  await page.getByTestId('gift-card-input').fill('NKGC-CODE');
+  await page.getByTestId('gift-card-apply').click();
+  await expect(page.getByTestId('gift-card-due')).toBeVisible();
+
+  const navigate = (url: string) => page.evaluate(target => {
+    history.pushState({}, '', target);
+    dispatchEvent(new PopStateEvent('popstate'));
+  }, url);
+
+  await navigate('/checkout?order=other-order');
+  await expect(page.getByTestId('pay-btn')).toHaveCount(0);
+  releaseOrder();
+  await expect(page.getByTestId('checkout-payment-step')).toBeVisible();
+  await expect(page.getByTestId('card-number')).toHaveValue('');
+  await expect(page.getByTestId('gift-card-input')).toHaveValue('');
+  await expect(page.getByTestId('gift-card-due')).toHaveCount(0);
+  await navigate('/checkout?order=missing-order');
+  await expect(page.getByTestId('checkout-error')).toBeVisible();
+  await expect(page.getByTestId('pay-btn')).toHaveCount(0);
+  await navigate('/checkout?buyNow=p3&qty=2');
+  await expect(page.getByTestId('buy-now-notice')).toBeVisible();
+  await expect(page.getByTestId('checkout-line-p3')).toContainText('× 2');
+  await navigate('/checkout');
+  await expect(page.getByTestId('checkout-line-p1')).toBeVisible();
+  await expect(page.getByTestId('buy-now-notice')).toHaveCount(0);
+});
+
+test('switching persona clears checkout payment details', async ({ page }) => {
+  await mockAllApis(page);
+  await injectCustomerPersona(page);
+  let owner = 'u1';
+  await page.route(`**/api/orders/${ORDER.id}`, route => route.fulfill({ json: { ...AWAITING, userId: owner } }));
+  await page.goto(`/checkout?order=${ORDER.id}`);
+  await page.getByTestId('card-number').fill('4242424242424242');
+  owner = 'u3';
+  await page.getByTestId('persona-switcher-btn').click();
+  await page.getByTestId('persona-option-u3').click();
+  await expect(page.getByTestId('checkout-payment-step')).toBeVisible();
+  await expect(page.getByTestId('card-number')).toHaveValue('');
+});
+
 test('an invoice lists its itemised taxes', async ({ page }) => {
   await mockAllApis(page);
   await injectCustomerPersona(page);
