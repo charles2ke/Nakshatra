@@ -116,6 +116,21 @@ public partial class OrderLifecycleTests
     }
 
     [Fact]
+    public async Task Paused_unplaced_subscription_cycle_is_not_claimed_or_placed()
+    {
+        await using var shop = await SubscriptionShop.CreateAsync(stock: 2);
+        var id = await shop.AddUnplacedAsync(SubscriptionStatus.Paused, DateTime.UtcNow.AddMinutes(-6));
+
+        await shop.RunBillingAsync(DateTime.UtcNow);
+
+        Assert.Empty(await shop.OrdersAsync());
+        Assert.Equal(2, (await GetProductAsync(shop.Catalog, shop.Product.Id)).Stock);
+        var subscription = await shop.SubscriptionAsync(id);
+        Assert.Equal("Paused", subscription.GetProperty("status").GetString());
+        Assert.Equal($"{id}-1", subscription.GetProperty("pendingOrderId").GetString());
+    }
+
+    [Fact]
     public async Task A_charge_without_an_answer_is_given_up_after_the_payment_timeout()
     {
         await using var shop = await SubscriptionShop.CreateAsync(stock: 1);
@@ -228,6 +243,23 @@ public partial class OrderLifecycleTests
             {
                 Id = subscription.PendingOrderId, UserId = UserId, SubscriptionId = subscription.Id, CreatedAt = since, Status = OrderStatus.AwaitingPayment
             });
+            return subscription.Id;
+        }
+
+        public async Task<string> AddUnplacedAsync(SubscriptionStatus status, DateTime claimAt)
+        {
+            var subscription = new Subscription
+            {
+                UserId = UserId,
+                ProductId = Product.Id,
+                Status = status,
+                NextBillingAt = claimAt,
+                AnchorAt = claimAt,
+                PlacementClaimId = Guid.NewGuid().ToString("N"),
+                PlacementClaimAt = claimAt
+            };
+            subscription.PendingOrderId = subscription.CycleOrderId;
+            await _orderHost.Services.GetRequiredService<IDocumentRepository<Subscription>>().UpsertAsync(subscription);
             return subscription.Id;
         }
 

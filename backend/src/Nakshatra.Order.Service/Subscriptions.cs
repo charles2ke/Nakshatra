@@ -443,7 +443,7 @@ public class SubscriptionBilling(
     {
         while (await subscriptions.GetAsync(subscription.Id, ct) is { } current)
         {
-        if (current.Status == SubscriptionStatus.Cancelled
+        if (current.Status != SubscriptionStatus.Active
             || current.PendingOrderId != subscription.PendingOrderId)
         {
             return (false, null);
