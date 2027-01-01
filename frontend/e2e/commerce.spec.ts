@@ -102,6 +102,45 @@ test('a reminder resumes the unpaid order, and a gift card pays part of it', asy
   expect((await payment).postDataJSON()).toMatchObject({ orderId: ORDER.id, amount: 3539, method: 'UPI', giftCardCode: 'NKGC-CODE', giftCardAmount: 1000 });
 });
 
+test('checkout context changes clear a placed order when recovery fails or the shopper changes', async ({ page }) => {
+  await mockAllApis(page);
+  await injectCustomerPersona(page);
+  const placedOrder = { ...AWAITING, id: 'checkout-order' };
+  await page.route(url => url.pathname === '/api/orders' && url.search === '', route => {
+    if (route.request().method() === 'POST') return route.fulfill({ json: placedOrder });
+    return route.fulfill({ json: [ORDER] });
+  });
+  await page.route(url => url.pathname === `/api/orders/${placedOrder.id}`, route => route.fulfill({
+    status: 503, json: { error: 'Order lookup failed.' },
+  }));
+  await page.goto('/checkout');
+  await page.getByTestId('checkout-address').fill('12 MG Road, Mumbai');
+  await page.getByTestId('place-order-btn').click();
+  await expect(page.getByTestId('checkout-order-total')).toHaveText('₹3,539.00');
+  await expect(page.getByTestId('pay-btn')).toBeVisible();
+
+  const changeCheckoutUrl = (url: string) => page.evaluate(nextUrl => {
+    window.history.pushState(null, '', nextUrl);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  }, url);
+
+  await changeCheckoutUrl(`/checkout?order=${placedOrder.id}`);
+  await expect(page.getByTestId('checkout-error')).toHaveText('Order lookup failed.');
+  await expect(page.getByTestId('pay-btn')).toHaveCount(0);
+
+  await changeCheckoutUrl('/checkout?buyNow=p2&qty=2');
+  await expect(page.getByTestId('buy-now-notice')).toBeVisible();
+  await expect(page.getByTestId('checkout-line-p2')).toContainText('Gold Necklace × 2');
+  await expect(page.getByTestId('checkout-error')).toHaveCount(0);
+  await page.getByTestId('checkout-address').fill('Address from previous persona');
+
+  await page.getByTestId('persona-switcher-btn').click();
+  await page.getByTestId('persona-option-u3').click();
+  await expect(page.getByTestId('checkout-address')).toHaveValue('');
+  await expect(page.getByTestId('buy-now-notice')).toBeVisible();
+  await page.screenshot({ path: 'e2e/screenshots/checkout-context-regression.png', fullPage: true });
+});
+
 test('a reminder for an order that was paid meanwhile opens the order instead', async ({ page }) => {
   await mockAllApis(page);
   await injectCustomerPersona(page);

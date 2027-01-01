@@ -24,6 +24,9 @@ public record PaymentRequest(
     [JsonIgnore]
     public string? PaymentCustomerId { get; init; }
 
+    [JsonIgnore]
+    public string? IdempotencyKey { get; init; }
+
     // Records print every property; keep card data, tokens and gift card codes out of logs.
     public override string ToString() => $"{nameof(PaymentRequest)} {OrderId}";
 }

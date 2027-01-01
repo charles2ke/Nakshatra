@@ -277,6 +277,9 @@ public class Payment : IEntity
     public decimal Amount { get; set; }
     public string Currency { get; set; } = "USD";
     public PaymentStatus Status { get; set; }
+    /// <summary>Durable acknowledgement of the refunded completion event; false until publication succeeds.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool RefundEventPublished { get; set; }
     public PaymentMethod Method { get; set; }
     public string MaskedInstrument { get; set; } = string.Empty;
     public string FailureReason { get; set; } = string.Empty;

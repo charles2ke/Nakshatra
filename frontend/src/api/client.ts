@@ -279,7 +279,7 @@ export type GiftCardEntryKind = 'Issued' | 'Redeemed' | 'Reversed' | 'Refunded';
 export interface GiftCardEntry { kind: GiftCardEntryKind; amount: number; balanceAfter: number; orderId: string; paymentId: string; at: string; }
 export interface GiftCardBalance { last4: string; currency: string; initialAmount: number; balance: number; entries: GiftCardEntry[]; }
 export interface GiftCard extends GiftCardBalance { id: string; purchaserUserId: string; createdAt: string; }
-export interface GiftCardPurchase extends CardDetails { userId: string; amount: number; currency: string; method: PaymentMethod; }
+export interface GiftCardPurchase extends CardDetails { userId: string; amount: number; currency: string; method: PaymentMethod; purchaseKey: string; recoverOnly?: boolean; }
 /** The code is only returned here; afterwards the services know nothing but its hash. */
 export const buyGiftCard = (body: GiftCardPurchase) =>
   request<{ code: string; card: GiftCard }>('/api/gift-cards', { method: 'POST', body: JSON.stringify(body) });

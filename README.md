@@ -86,6 +86,11 @@ Restricted routes render an "access restricted" message instead of failing.
 Customers can cancel their own orders, and admins any order, until it ships. Cancelling returns the
 reserved stock, refunds a captured payment and stops the shipment. Checkout reports stock-outs
 before payment is taken, and the header shows the cart size and the number of unread notifications.
+The payment service also periodically reconciles captured payments against cancelled or returned orders,
+so captures recorded after cancellation and transient refund failures are retried. Refunds require the
+original provider to remain configured; unresolved provider outcomes may require manual reconciliation.
+Refund completion events are acknowledged durably and retried after publication failures without
+refunding again; downstream consumers must tolerate duplicate completion events.
 
 The shopping experience follows the familiar large-marketplace patterns:
 
@@ -118,7 +123,22 @@ The shopping experience follows the familiar large-marketplace patterns:
   check them, and override them with `Tax:Rates:<COUNTRY>[-REGION]`, before real sales. Rates are
   fractions from `0` to `1`, such as `0.19` for 19%.
 - **Gift cards** — buy one, look up its balance, pay all or part of an order with it, and get
-  refunds back on it. The code is shown only once, when the card is bought.
+  refunds back on it. The browser keeps a recovery capability until the buyer confirms saving the code;
+  keep browser data and retry an unresolved purchase with the original payment details rather than buying again.
+  Treat browser storage as sensitive: anyone with access to it can recover the card. Demo mode is not
+  suitable for real funds.
+  API clients must supply a fresh cryptographically random 32-byte lowercase hex `purchaseKey` for each
+  purchase and retain it securely until delivery. Retries must use the same key and purchase parameters;
+  `recoverOnly: true` recovers a captured purchase without charging. The payment service stores only a hash
+  of the capability, not the code or card credentials. Only token-only requests to a provider with an
+  explicit replay guarantee can be sent again
+  after an unknown outcome; attempts using raw card details or no token require manual reconciliation
+  if their result is unknown. A crash before sending such an attempt also requires reconciliation.
+  Legacy pending purchase intents require manual reconciliation. Pending ambiguous Stripe charges older than 23 hours
+  require manual reconciliation instead of automatic retry, because provider idempotency records can expire;
+  cached provider errors can also require reconciliation before that deadline.
+  Durable recovery requires MongoDB; the in-memory store is lost on restart. The current API has no
+  purchaser authentication, so possession of the capability is sufficient for recovery.
 - **Subscriptions** — subscribe to a product at a discount, with automatic orders and billing;
   pause, resume or cancel at any time. A declined card pauses the subscription and notifies the
   shopper. Card saving works with the simulated gateway only: with Stripe it is refused, because

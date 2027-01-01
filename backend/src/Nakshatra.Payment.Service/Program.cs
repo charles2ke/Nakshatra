@@ -10,8 +10,11 @@ builder.Services.AddNakshatraInfrastructure(builder.Configuration);
 builder.Services.AddPaymentProvider(builder.Configuration);
 builder.Services.AddHttpClient<OrderClient>();
 builder.Services.AddScoped<GiftCardLedger>();
+builder.Services.AddScoped<GiftCardPurchases>();
 builder.Services.AddScoped<OrderPayments>();
 builder.Services.AddHostedService<RefundOnCancellationConsumer>();
+builder.Services.AddHostedService<RefundOnLateCaptureConsumer>();
+builder.Services.AddHostedService<PaymentAttemptRecoveryService>();
 builder.Services.AddHostedService<SubscriptionPaymentConsumer>();
 
 var app = builder.Build();
@@ -71,43 +74,16 @@ app.MapPost("/api/payments/{id}/refund", async (
     };
 });
 
-// Buys a gift card. The response is the only time the code is shown; only its hash is stored.
+// The purchase key is a recovery capability and travels only in the request body.
 app.MapPost("/api/gift-cards", async (
     GiftCardPurchaseRequest request,
-    GiftCardLedger giftCards,
-    IPaymentProvider provider,
+    GiftCardPurchases purchases,
+    HttpContext context,
     CancellationToken ct) =>
 {
-    if (string.IsNullOrWhiteSpace(request.UserId))
-    {
-        return Results.BadRequest(new { error = "A user is required." });
-    }
-
-    var currency = string.IsNullOrWhiteSpace(request.Currency) ? "USD" : request.Currency.Trim().ToUpperInvariant();
-    if (GiftCardRules.Validate(request.Amount, currency) is { } invalid)
-    {
-        return Results.BadRequest(new { error = invalid });
-    }
-
-    if (!Enum.TryParse<PaymentMethod>(request.Method, ignoreCase: true, out var method) || !Enum.IsDefined(method) || method == PaymentMethod.GiftCard)
-    {
-        return Results.BadRequest(new { error = $"Unsupported payment method '{request.Method}'." });
-    }
-
-    var charge = new PaymentRequest(
-        $"giftcard-{Guid.NewGuid():N}", request.UserId, request.Amount, currency, method.ToString(),
-        request.CardNumber, request.CardHolder, request.Expiry, request.Cvv, request.PaymentMethodToken);
-    var result = await provider.AuthorizeAsync(charge, method, ct);
-    if (!result.Approved)
-    {
-        return Results.BadRequest(new { error = result.FailureReason });
-    }
-
-    // Paid for now, so the shopper going away must not stop the card from being issued.
-    var code = GiftCardLedger.NewCode();
-    var card = await giftCards.IssueAsync(
-        code, request.UserId, request.Amount, currency, provider.Name, result.ProviderReference, CancellationToken.None);
-    return Results.Created($"/api/gift-cards/user/{Uri.EscapeDataString(request.UserId)}", new { code, card });
+    context.Response.Headers.CacheControl = "no-store";
+    var outcome = await purchases.BuyAsync(request, ct);
+    return Results.Json(outcome.Body, statusCode: outcome.Status);
 });
 
 // The code travels in the body so it does not end up in access logs or browser history.

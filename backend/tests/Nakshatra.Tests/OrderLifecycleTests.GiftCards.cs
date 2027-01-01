@@ -136,7 +136,8 @@ public partial class OrderLifecycleTests
     {
         var response = await payments.PostAsJsonAsync("/api/gift-cards", new
         {
-            userId, amount, currency, method = "Card", cardNumber = "4242424242424242", cardHolder = "Asha", expiry = "12/34", cvv = "123"
+            userId, amount, currency, method = "Card", cardNumber = "4242424242424242", cardHolder = "Asha", expiry = "12/34", cvv = "123",
+            purchaseKey = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)).ToLowerInvariant()
         });
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString()!;

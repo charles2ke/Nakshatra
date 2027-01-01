@@ -38,6 +38,15 @@ public class OrderPayments(
             return ChargeOutcome.Error(StatusCodes.Status400BadRequest, $"Unsupported payment method '{request.Method}'.");
         }
 
+        // Existing attempts must be recovered before checking the order or the remaining gift balance.
+        var existing = await attempts.GetAsync(request.OrderId, ct);
+        if (existing is not null && !(existing.State == "Declined" && existing.EventPublished))
+        {
+            if (existing.Version == 1 && !MatchesAttempt(existing, request))
+                return ChargeOutcome.Error(StatusCodes.Status409Conflict, "A different payment attempt already exists for this order.");
+            return await RunAttemptAsync(existing.Id, existing.AttemptId, null, ct);
+        }
+
         // The order service decides what is owed; never charge for an order that cannot be verified.
         var lookup = await orders.LookupOrderAsync(request.OrderId, ct);
         if (lookup.Status == OrderLookupStatus.Unavailable)
@@ -95,114 +104,296 @@ public class OrderPayments(
             giftPayment.ProviderReference = giftCard.Id;
         }
 
-        var providerPaymentId = $"provider-{order.Id}";
+        var providerPaymentId = Guid.NewGuid().ToString("N");
+        var replay = request.CardNumber is null && request.CardHolder is null
+            && request.Expiry is null && request.Cvv is null
+            ? request with { Amount = remainder, Currency = order.Currency, GiftCardCode = null, GiftCardAmount = null,
+                CardNumber = null, CardHolder = null, Expiry = null, Cvv = null }
+            : null;
         var intended = new PaymentAttempt
         {
             Id = order.Id,
+            Version = 1,
             GiftCardId = giftCard?.Id ?? string.Empty,
             GiftCardAmount = giftCardAmount,
             GiftPaymentId = giftPayment?.Id ?? string.Empty,
-            ProviderPaymentId = providerPaymentId
+            ProviderPaymentId = providerPaymentId,
+            RequiresProvider = giftPayment is null || remainder > 0,
+            Subscription = order.SubscriptionId.Length > 0,
+            OrderUserId = order.UserId,
+            ProviderName = provider.Name,
+            OrderTotal = order.Total,
+            OrderCurrency = order.Currency,
+            InputUserId = request.UserId,
+            InputMethod = method.ToString(),
+            GiftPayment = giftPayment,
+            ReplayRequest = replay
         };
 
-        var attempt = await attempts.GetAsync(order.Id, ct);
-        if (attempt is null)
+        if (existing is null)
         {
             if (!await attempts.TryCreateAsync(intended, ct))
             {
-                attempt = await attempts.GetAsync(order.Id, ct);
+                var winner = await attempts.GetAsync(order.Id, ct);
+                if (winner is null || winner.Version != 1 || !MatchesAttempt(winner, request))
+                    return ChargeOutcome.Error(StatusCodes.Status409Conflict, "A different payment attempt already exists for this order.");
+                return await RunAttemptAsync(order.Id, winner.AttemptId, null, ct);
             }
-            else
+        }
+        else
+        {
+            intended.Revision = existing.Revision + 1;
+            var revision = existing.Revision;
+            if (!await attempts.TryReplaceAsync(a => a.Id == order.Id && a.Revision == revision
+                && a.State == "Declined" && a.EventPublished && a.Owner == "", intended, ct))
             {
-                attempt = intended;
-            }
-        }
-        if (attempt is null
-            || attempt.GiftCardId != intended.GiftCardId
-            || attempt.GiftCardAmount != intended.GiftCardAmount)
-        {
-            return ChargeOutcome.Error(StatusCodes.Status409Conflict, "This order already has a payment attempt in progress or has been paid.");
-        }
-        if (giftPayment is not null && attempt.GiftPaymentId.Length > 0)
-        {
-            giftPayment.Id = attempt.GiftPaymentId;
-        }
-
-        // The gift card goes first: it can always be given back, while a card charge would need a refund.
-        if (giftPayment is not null)
-        {
-            if (!attempt.GiftCardDebited)
-            {
-                if (!await giftCards.RedeemAsync(giftCard!.Id, giftCardAmount, order.Id, giftPayment.Id, CancellationToken.None))
-                {
-                    await attempts.DeleteAsync(order.Id, CancellationToken.None);
-                    return ChargeOutcome.Error(StatusCodes.Status409Conflict, "The gift card balance changed and no longer covers this amount.");
-                }
-                attempt.GiftCardDebited = true;
-                await attempts.UpsertAsync(attempt, CancellationToken.None);
+                return ChargeOutcome.Error(StatusCodes.Status409Conflict, "A payment attempt is already in progress.");
             }
         }
 
-        Shared.Models.Payment? payment = null;
-        if (giftPayment is null || remainder > 0)
-        {
-            GatewayResult result;
-            try
-            {
-                result = await provider.AuthorizeAsync(
-                    request with { Amount = remainder, Currency = order.Currency, GiftCardCode = null, GiftCardAmount = null }, method, ct);
-            }
-            catch
-            {
-                await ReverseAsync(giftPayment);
-                throw;
-            }
+        return await RunAttemptAsync(order.Id, intended.AttemptId,
+            request with { Amount = remainder, Currency = order.Currency, GiftCardCode = null, GiftCardAmount = null }, ct);
+    }
 
-            payment = NewPayment(order, remainder, method);
-            payment.Id = attempt.ProviderPaymentId;
-            payment.MaskedInstrument = result.MaskedInstrument;
-            payment.Status = result.Approved ? PaymentStatus.Captured : PaymentStatus.Failed;
-            payment.FailureReason = result.FailureReason;
-            payment.Provider = provider.Name;
-            payment.ProviderReference = result.ProviderReference;
-            if (!result.Approved)
+    internal async Task<ChargeOutcome> RunAttemptAsync(string id, string expectedAttemptId, PaymentRequest? initialRequest, CancellationToken ct)
+    {
+        var current = await attempts.GetAsync(id, ct);
+        if (current is null)
+            return ChargeOutcome.Error(StatusCodes.Status409Conflict, "The payment attempt is no longer available.");
+        if (current.Version != 1)
+            return ChargeOutcome.Error(StatusCodes.Status503ServiceUnavailable, "A previous payment attempt requires reconciliation.");
+        if (current.AttemptId != expectedAttemptId)
+            return ChargeOutcome.Error(StatusCodes.Status409Conflict, "The payment attempt has changed.");
+        if (current.Owner.Length > 0 && current.LeaseUntil > DateTime.UtcNow)
+            return ChargeOutcome.Error(StatusCodes.Status409Conflict, "A payment attempt is already in progress.");
+
+        var owner = Guid.NewGuid().ToString("N");
+        var claimed = current.Copy();
+        claimed.Owner = owner;
+        claimed.LeaseUntil = DateTime.UtcNow.AddMinutes(2);
+        claimed.Revision++;
+        var revision = current.Revision;
+        if (!await attempts.TryReplaceAsync(a => a.Id == id && a.Revision == revision, claimed, ct))
+            return ChargeOutcome.Error(StatusCodes.Status409Conflict, "A payment attempt is already in progress.");
+
+        try
+        {
+            return await ProcessAttemptAsync(claimed, initialRequest);
+        }
+        finally
+        {
+            var latest = await attempts.GetAsync(id, CancellationToken.None);
+            if (latest?.Owner == owner)
             {
-                await ReverseAsync(giftPayment);
-                giftPayment = null;
+                var released = latest.Copy();
+                released.Owner = "";
+                released.LeaseUntil = default;
+                released.Revision++;
+                var lastRevision = latest.Revision;
+                await attempts.TryReplaceAsync(a => a.Id == id && a.Revision == lastRevision && a.Owner == owner,
+                    released, CancellationToken.None);
             }
         }
+    }
 
-        // Money has moved, so the shopper going away must not stop it from being recorded.
-        if (giftPayment is not null)
+    private async Task<ChargeOutcome> ProcessAttemptAsync(PaymentAttempt attempt, PaymentRequest? initialRequest)
+    {
+        var ct = CancellationToken.None;
+        var gift = attempt.GiftPayment;
+        var request = attempt.ReplayRequest ?? initialRequest;
+        if (attempt.State == "Compensated")
+            return ChargeOutcome.Error(StatusCodes.Status409Conflict, "This order was cancelled.");
+        if (attempt.State == "Pending" && attempt.RequiresProvider && attempt.ProviderName != provider.Name)
+            return ChargeOutcome.Error(StatusCodes.Status503ServiceUnavailable, "The original payment provider is unavailable for reconciliation.");
+        if (attempt.State == "Pending" && !attempt.AuthorizationStarted)
         {
-            if (!attempt.GiftPaymentRecorded)
+            var rejected = await VerifyBeforeAuthorizationAsync(attempt);
+            if (rejected is not null) return rejected;
+        }
+        if (attempt.State == "Pending" && attempt.RequiresProvider && request is null)
+            return ChargeOutcome.Error(StatusCodes.Status503ServiceUnavailable, "The original payment requires manual reconciliation.");
+        // Stripe may prune idempotency keys after 24 hours; old unknown authorizations
+        // must be reconciled manually rather than risk a second charge.
+        if (attempt.State == "Pending" && attempt.AuthorizationStarted && provider.Name == "stripe"
+            && (attempt.AuthorizationStartedAt == default
+                || DateTime.UtcNow - attempt.AuthorizationStartedAt >= TimeSpan.FromHours(23)))
+            return ChargeOutcome.Error(StatusCodes.Status503ServiceUnavailable, "The provider authorization requires manual reconciliation.");
+        if (gift is not null && !attempt.GiftCardDebited)
+        {
+            await EnsureOwnedAsync(attempt);
+            if (!await giftCards.RedeemAsync(attempt.GiftCardId, attempt.GiftCardAmount, attempt.Id, gift.Id, ct))
             {
-                await payments.UpsertAsync(giftPayment, CancellationToken.None);
-                attempt.GiftPaymentRecorded = true;
-                await attempts.UpsertAsync(attempt, CancellationToken.None);
+                var failed = attempt.Copy();
+                failed.State = "Declined";
+                failed.EventPublished = true;
+                await SaveAsync(attempt, failed);
+                return ChargeOutcome.Error(StatusCodes.Status409Conflict, "The gift card balance changed and no longer covers this amount.");
             }
+
+            var debited = attempt.Copy();
+            debited.GiftCardDebited = true;
+            attempt = await SaveAsync(attempt, debited);
+        }
+        if (attempt.State == "Pending" && !attempt.AuthorizationStarted && gift is not null)
+        {
+            var rejected = await VerifyBeforeAuthorizationAsync(attempt);
+            if (rejected is not null) return rejected;
         }
 
-        if (payment is not null)
+        // A missing replay request means raw card details were supplied. Never persist them or retry
+        // an interrupted authorization without a provider-supported, durable instrument token.
+        if (attempt.ProviderPayment is null && attempt.State == "Pending" && attempt.RequiresProvider)
         {
-            if (!attempt.ProviderPaymentRecorded)
+            if (request is null || (attempt.AuthorizationStarted && attempt.ReplayRequest is null))
+                return ChargeOutcome.Error(StatusCodes.Status503ServiceUnavailable, "The original payment requires manual reconciliation.");
+            if (attempt.AuthorizationStarted && provider.Name is not ("stripe" or "simulated"))
+                return ChargeOutcome.Error(StatusCodes.Status503ServiceUnavailable, "The provider authorization requires manual reconciliation.");
+            var started = attempt.Copy();
+            if (!started.AuthorizationStarted)
+                started.AuthorizationStartedAt = DateTime.UtcNow;
+            started.AuthorizationStarted = true;
+            attempt = await SaveAsync(attempt, started);
+            await EnsureOwnedAsync(attempt);
+            if (provider.Name == "stripe" && DateTime.UtcNow - attempt.AuthorizationStartedAt >= TimeSpan.FromHours(23))
+                return ChargeOutcome.Error(StatusCodes.Status503ServiceUnavailable, "The provider authorization requires manual reconciliation.");
+            var result = await provider.AuthorizeAsync(request with { IdempotencyKey = attempt.ProviderPaymentId },
+                Enum.Parse<PaymentMethod>(request.Method, true), ct);
+            var payment = new Shared.Models.Payment
             {
-                await payments.UpsertAsync(payment, CancellationToken.None);
-                attempt.ProviderPaymentRecorded = true;
-                await attempts.UpsertAsync(attempt, CancellationToken.None);
-            }
+                Id = attempt.ProviderPaymentId, OrderId = attempt.Id, UserId = attempt.OrderUserId,
+                Amount = request.Amount, Currency = request.Currency!, Method = Enum.Parse<PaymentMethod>(request.Method, true),
+                MaskedInstrument = result.MaskedInstrument,
+                Status = result.Approved ? PaymentStatus.Captured : PaymentStatus.Failed,
+                FailureReason = result.FailureReason, Provider = provider.Name, ProviderReference = result.ProviderReference
+            };
+            var resolved = attempt.Copy();
+            resolved.ProviderPayment = payment;
+            resolved.State = result.Approved ? "Succeeded" : "Declined";
+            attempt = await SaveAsync(attempt, resolved);
         }
-
-        // One event per order, even when two instruments paid for it.
-        var completed = payment ?? giftPayment!;
-        await publisher.PublishAsync(Topics.PaymentsCompleted, order.Id, completed, CancellationToken.None);
-        if (completed.Status == PaymentStatus.Failed)
+        else if (attempt.State == "Pending" && !attempt.RequiresProvider)
         {
-            await attempts.DeleteAsync(order.Id, CancellationToken.None);
-            return new ChargeOutcome(StatusCodes.Status400BadRequest, completed);
+            var succeeded = attempt.Copy();
+            succeeded.State = "Succeeded";
+            attempt = await SaveAsync(attempt, succeeded);
         }
 
-        return new ChargeOutcome(StatusCodes.Status201Created, completed);
+        if (attempt.State == "Pending")
+            return ChargeOutcome.Error(StatusCodes.Status503ServiceUnavailable, "The original payment requires manual reconciliation.");
+
+        if (attempt.State == "Declined" && gift is not null && attempt.GiftCardDebited)
+        {
+            await EnsureOwnedAsync(attempt);
+            if (!await giftCards.GiveBackAsync(attempt.GiftCardId, GiftCardEntryKind.Reversed, gift.Amount, attempt.Id, gift.Id, ct))
+                throw new InvalidOperationException("The gift card reversal could not be completed.");
+        }
+        if (attempt.State == "Succeeded" && gift is not null && !attempt.GiftPaymentRecorded)
+        {
+            await EnsureOwnedAsync(attempt);
+            await RecordAsync(gift);
+            var recorded = attempt.Copy();
+            recorded.GiftPaymentRecorded = true;
+            attempt = await SaveAsync(attempt, recorded);
+        }
+        if (attempt.ProviderPayment is { } providerPayment && !attempt.ProviderPaymentRecorded)
+        {
+            await EnsureOwnedAsync(attempt);
+            await RecordAsync(providerPayment);
+            var recorded = attempt.Copy();
+            recorded.ProviderPaymentRecorded = true;
+            attempt = await SaveAsync(attempt, recorded);
+        }
+
+        var completed = attempt.ProviderPayment ?? gift!;
+        if (attempt.State == "Succeeded" && gift is not null
+            && (await payments.GetAsync(gift.Id, ct)) is { Status: not PaymentStatus.Captured })
+            return ChargeOutcome.Error(StatusCodes.Status409Conflict, "A payment instrument is no longer captured.");
+        var stored = await payments.GetAsync(completed.Id, ct);
+        if (stored is not null && stored.Status != completed.Status)
+            return new ChargeOutcome(StatusCodes.Status409Conflict, stored);
+        // Repeated delivery uses the same payment id; consumers must tolerate duplicate events.
+        await EnsureOwnedAsync(attempt);
+        await publisher.PublishAsync(Topics.PaymentsCompleted, attempt.Id, completed, ct);
+        if (!attempt.EventPublished)
+        {
+            var published = attempt.Copy();
+            published.EventPublished = true;
+            attempt = await SaveAsync(attempt, published);
+        }
+        return new ChargeOutcome(completed.Status == PaymentStatus.Failed
+            ? StatusCodes.Status400BadRequest : StatusCodes.Status201Created, completed);
+    }
+
+    private static bool MatchesAttempt(PaymentAttempt attempt, PaymentRequest request)
+    {
+        if (attempt.OrderTotal != request.Amount || attempt.InputUserId != request.UserId
+            || !string.Equals(attempt.InputMethod, request.Method, StringComparison.OrdinalIgnoreCase)
+            || (!string.IsNullOrWhiteSpace(request.Currency)
+                && !string.Equals(attempt.OrderCurrency, request.Currency, StringComparison.OrdinalIgnoreCase))
+            || attempt.GiftCardId != (string.IsNullOrWhiteSpace(request.GiftCardCode) ? "" : GiftCardLedger.IdFor(request.GiftCardCode))
+            || (request.GiftCardAmount is not null && request.GiftCardAmount != attempt.GiftCardAmount))
+            return false;
+        if (!attempt.RequiresProvider)
+            return true;
+        var replay = attempt.ReplayRequest;
+        return replay is not null && request.CardNumber is null && request.CardHolder is null
+            && request.Expiry is null && request.Cvv is null
+            && replay.PaymentMethodToken == request.PaymentMethodToken
+            && replay.PaymentCustomerId == request.PaymentCustomerId;
+    }
+
+    private async Task<ChargeOutcome?> VerifyBeforeAuthorizationAsync(PaymentAttempt attempt)
+    {
+        var ct = CancellationToken.None;
+        var lookup = await orders.LookupOrderAsync(attempt.Id, ct);
+        if (lookup.Status != OrderLookupStatus.Found)
+            return ChargeOutcome.Error(StatusCodes.Status503ServiceUnavailable, "The order could not be verified right now.");
+        if (lookup.Order!.Status is OrderStatus.Created or OrderStatus.AwaitingPayment)
+            return null;
+
+        var gift = attempt.GiftPayment;
+        await EnsureOwnedAsync(attempt);
+        if (gift is not null
+            && await giftCards.RedeemAsync(attempt.GiftCardId, attempt.GiftCardAmount, attempt.Id, gift.Id, ct)
+            && !await giftCards.GiveBackAsync(attempt.GiftCardId, GiftCardEntryKind.Reversed, gift.Amount, attempt.Id, gift.Id, ct))
+            throw new InvalidOperationException("The gift card reversal could not be completed.");
+        var compensated = attempt.Copy();
+        compensated.State = "Compensated";
+        compensated.EventPublished = true;
+        await SaveAsync(attempt, compensated);
+        return ChargeOutcome.Error(StatusCodes.Status409Conflict, "This order cannot be charged.");
+    }
+
+    private async Task EnsureOwnedAsync(PaymentAttempt attempt)
+    {
+        var current = await attempts.GetAsync(attempt.Id, CancellationToken.None);
+        if (current is null || current.Revision != attempt.Revision || current.Owner != attempt.Owner
+            || current.LeaseUntil <= DateTime.UtcNow)
+            throw new InvalidOperationException("The payment attempt lease was lost.");
+    }
+
+    private async Task RecordAsync(Shared.Models.Payment payment)
+    {
+        // Never overwrite a record already refunded by cancellation.
+        await payments.TryCreateAsync(new Shared.Models.Payment
+        {
+            Id = payment.Id, OrderId = payment.OrderId, UserId = payment.UserId,
+            Amount = payment.Amount, Currency = payment.Currency, Status = payment.Status,
+            Method = payment.Method, MaskedInstrument = payment.MaskedInstrument,
+            FailureReason = payment.FailureReason, Provider = payment.Provider,
+            ProviderReference = payment.ProviderReference, CreatedAt = payment.CreatedAt
+        }, CancellationToken.None);
+    }
+
+    private async Task<PaymentAttempt> SaveAsync(PaymentAttempt current, PaymentAttempt next)
+    {
+        next.Revision = current.Revision + 1;
+        var revision = current.Revision;
+        var owner = current.Owner;
+        if (!await attempts.TryReplaceAsync(a => a.Id == current.Id && a.Revision == revision && a.Owner == owner,
+            next, CancellationToken.None))
+            throw new InvalidOperationException("The payment attempt lease was lost.");
+        return next;
     }
 
     private async Task<(GiftCard? Card, decimal Amount, ChargeOutcome? Rejected)> CheckGiftCardAsync(PaymentRequest request, Order order, CancellationToken ct)
@@ -245,14 +436,6 @@ public class OrderPayments(
         Method = method
     };
 
-    private async Task ReverseAsync(Shared.Models.Payment? giftPayment)
-    {
-        if (giftPayment is not null)
-        {
-            await giftCards.GiveBackAsync(
-                giftPayment.ProviderReference, GiftCardEntryKind.Reversed, giftPayment.Amount, giftPayment.OrderId, giftPayment.Id, CancellationToken.None);
-        }
-    }
 }
 
 /// <summary>What the order service asks to be charged for a subscription order.</summary>

@@ -339,6 +339,17 @@ A refund issued directly (`POST /api/payments/{id}/refund`) publishes `payments.
 status `Refunded`, which cancels the order through the same path. Stock is only returned when the
 order had not shipped.
 
+Order payments retain per-attempt instrument IDs and results before recording each payment.
+A recovery worker retries incomplete writes and completion publication; completion events can be
+delivered more than once. Tokenized provider requests are retained for idempotent reconciliation,
+including after cancellation, so access to payment-attempt storage must be restricted. Card numbers,
+cardholder details, expiry and CVV are not retained: an interrupted authorization using those
+fields requires manual reconciliation. Legacy attempts without recovery data and attempts whose
+provider has changed also require manual reconciliation. An unknown Stripe authorization is not
+retried after 23 hours, before Stripe can expire its idempotency key. Event publication is not an acknowledgement
+that every downstream consumer processed the event.
+
+
 ### 6.4 Returns
 
 A delivered order can be returned for 30 days after delivery (`OrderReturns.ReturnWindowDays`).

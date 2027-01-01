@@ -35,7 +35,7 @@ interface StoredOrder extends Order { history: StatusHistory[] }
 interface StoredWishEntry { productId: string; name: string; priceWhenAdded: number; currencyWhenAdded?: string; addedAt: string }
 interface StoredCart { items: CartItem[]; savedForLater: CartItem[] }
 /** The payment service only keeps a hash of the code; the demo has nobody to hide it from. */
-interface StoredGiftCard extends GiftCard { code: string }
+interface StoredGiftCard extends GiftCard { codeHash?: string; code?: string; purchaseHash?: string; purchaseMethod?: string }
 interface StoredSubscription extends Subscription { cycle: number; anchorAt: string; cardLast4: string; currency?: string; country?: string; region?: string }
 /** A checkout that can be resumed, keyed by the shopper until an order takes it over; settled ones are removed. */
 interface CheckoutSession {
@@ -1158,7 +1158,7 @@ on('POST', 'payments', (s, { body }) => {
   if (Math.abs(Number(body.amount) - order.total) > 0.001) fail(400, `The payment amount must equal the order total of ${order.total} ${order.currency}.`);
   let gift: { card: StoredGiftCard; amount: number } | undefined;
   if (String(body.giftCardCode ?? '').trim()) {
-    const card = findGiftCard(s, body.giftCardCode);
+    const card = findGiftCard(s, body.giftCardHash);
     if (card.currency !== order.currency.toUpperCase()) fail(400, `This gift card can only pay for orders in ${card.currency}.`);
     const amount = body.giftCardAmount ?? Math.min(card.balance, order.total);
     if (card.balance <= 0 || amount > card.balance) fail(409, `The gift card balance is ${card.balance} ${card.currency}.`);
@@ -1180,21 +1180,25 @@ on('POST', 'payments/methods', (_s, { body }) => {
 
 // Gift cards
 const plainCode = (code: unknown) => String(code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-const findGiftCard = (s: DemoState, code: unknown) => s.giftCards.find(c => plainCode(c.code) === plainCode(code)) ?? fail(404, 'Gift card was not found.');
-const giftCardView = ({ code: _code, ...card }: StoredGiftCard): GiftCard => card;
-function randomIntExclusive(maxExclusive: number) {
-  if (!Number.isInteger(maxExclusive) || maxExclusive <= 0) fail(500, 'Invalid random bound.');
-  const limit = Math.floor(0x1_0000_0000 / maxExclusive) * maxExclusive;
-  const bucket = new Uint32Array(1);
-  while (true) {
-    crypto.getRandomValues(bucket);
-    const n = bucket[0]!;
-    if (n < limit) return n % maxExclusive;
-  }
+const findGiftCard = (s: DemoState, hash: unknown) => s.giftCards.find(c => c.codeHash && c.codeHash === hash) ?? fail(404, 'Gift card was not found.');
+const giftCardView = ({ code: _code, codeHash: _codeHash, purchaseHash: _hash, purchaseMethod: _method, ...card }: StoredGiftCard): GiftCard => card;
+async function digest(value: string) {
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
 }
-function newGiftCardCode() {
+const hex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+async function giftCardCode(key: string) {
   const alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
-  const characters = Array.from({ length: 16 }, () => alphabet[randomIntExclusive(alphabet.length)]).join('');
+  const bytes = await digest(`gift-card-code:${key}`);
+  let accumulator = 0, bits = 0, characters = '';
+  for (const byte of bytes) {
+    accumulator = (accumulator << 8) | byte;
+    bits += 8;
+    while (bits >= 5 && characters.length < 16) {
+      bits -= 5;
+      characters += alphabet[(accumulator >> bits) & 31];
+    }
+    if (characters.length === 16) break;
+  }
   return `NKGC-${characters.match(/.{4}/g)!.join('-')}`;
 }
 on('POST', 'gift-cards', (s, { body }) => {
@@ -1205,18 +1209,27 @@ on('POST', 'gift-cards', (s, { body }) => {
   if (!(amount >= limits.min && amount <= limits.max)) fail(400, `Gift cards hold between ${limits.min} and ${limits.max} ${currency}.`);
   if (roundTo(amount, decimalsOf(currency)) !== amount) fail(400, 'The amount has too many decimals for its currency.');
   if (!['Card', 'UPI', 'NetBanking'].includes(body.method)) fail(400, `Unsupported payment method '${body.method}'.`);
+  if (!/^[0-9a-f]{64}$/.test(body.purchaseKey ?? '')) fail(400, 'A 256-bit lowercase hexadecimal purchase key is required.');
+  const hash = body.purchaseHash as string;
+  const existing = s.giftCards.find(c => c.purchaseHash === hash);
+  if (existing) {
+    if (existing.purchaserUserId !== body.userId || existing.initialAmount !== amount || existing.currency !== currency || existing.purchaseMethod !== body.method)
+      fail(409, 'The purchase key belongs to a different purchase.');
+    return { code: body.generatedCode, card: giftCardView(existing) };
+  }
+  if (body.recoverOnly) fail(404, 'Purchase not found.');
   const now = Date.now();
   const id = newId();
   const payment: Payment = { id: newId(), orderId: `giftcard-${id}`, amount, currency, status: 'Captured', method: body.method, maskedInstrument: instrument(body.method, body.cardNumber), createdAt: iso(now) };
-  const code = newGiftCardCode();
-  const card: StoredGiftCard = { id, code, last4: code.slice(-4), purchaserUserId: body.userId, currency, initialAmount: amount, balance: 0, createdAt: iso(now), entries: [] };
+  const code = body.generatedCode as string;
+  const card: StoredGiftCard = { id, codeHash: body.giftCardHash, purchaseHash: hash, purchaseMethod: body.method, last4: code.slice(-4), purchaserUserId: body.userId, currency, initialAmount: amount, balance: 0, createdAt: iso(now), entries: [] };
   postToGiftCard(card, 'Issued', amount, { ...payment, orderId: '' }, now);
   s.payments.push(payment);
   s.giftCards.push(card);
   return { code, card: giftCardView(card) };
 });
 on('POST', 'gift-cards/balance', (s, { body }): GiftCardBalance => {
-  const { last4, currency, initialAmount, balance, entries } = findGiftCard(s, body?.code);
+  const { last4, currency, initialAmount, balance, entries } = findGiftCard(s, body?.giftCardHash);
   return { last4, currency, initialAmount, balance, entries };
 });
 on('GET', 'gift-cards/user/:userId', (s, _r, [userId]) =>
@@ -1343,7 +1356,17 @@ export async function demoRequest<T>(path: string, init?: RequestInit): Promise<
   const url = new URL(path, 'http://demo.local');
   const parts = url.pathname.replace(/^\/api\//, '').split('/').filter(Boolean).map(decodeURIComponent);
   const method = (init?.method ?? 'GET').toUpperCase();
-  const body: Body = typeof init?.body === 'string' && init.body ? JSON.parse(init.body) : undefined;
+  let body: Body = typeof init?.body === 'string' && init.body ? JSON.parse(init.body) : undefined;
+  if (method === 'POST' && url.pathname === '/api/gift-cards' && /^[0-9a-f]{64}$/.test(body?.purchaseKey ?? '')) {
+    body.purchaseHash = hex(await digest(`gift-card-purchase:${body.purchaseKey}`));
+    body.generatedCode = await giftCardCode(body.purchaseKey);
+    body.giftCardHash = hex(await digest(plainCode(body.generatedCode)));
+  } else if (method === 'POST' && url.pathname === '/api/gift-cards/balance') {
+    body ??= {};
+    body.giftCardHash = hex(await digest(plainCode(body?.code)));
+  } else if (method === 'POST' && url.pathname === '/api/payments' && body?.giftCardCode) {
+    body.giftCardHash = hex(await digest(plainCode(body.giftCardCode)));
+  }
   // Exact segments win over parameters, so "products/categories" is not read as a product id.
   const candidates = routes
     .filter(([m]) => m === method)
@@ -1353,6 +1376,13 @@ export async function demoRequest<T>(path: string, init?: RequestInit): Promise<
   const route = candidates[0];
   if (!route) throw new HttpError(404);
   const state = load();
+  for (const card of state.giftCards) {
+    if (card.code) {
+      card.codeHash = hex(await digest(plainCode(card.code)));
+      delete card.code;
+      save();
+    }
+  }
   const now = Date.now();
   const reminded = remindAbandoned(state, now);
   if (renewSubscriptions(state, now) || reminded) save();

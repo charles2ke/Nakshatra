@@ -50,6 +50,8 @@ public class GiftCard : IEntity
     [JsonIgnore]
     public string ProviderReference { get; set; } = string.Empty;
     [JsonIgnore]
+    public string PurchaseId { get; set; } = string.Empty;
+    [JsonIgnore]
     public long Revision { get; set; }
 }
 
@@ -62,7 +64,9 @@ public record GiftCardPurchaseRequest(
     string? CardHolder,
     string? Expiry,
     string? Cvv,
-    string? PaymentMethodToken = null)
+    string? PaymentMethodToken = null,
+    string? PurchaseKey = null,
+    bool RecoverOnly = false)
 {
     // Records print every property; keep card data and tokens out of logs.
     public override string ToString() => nameof(GiftCardPurchaseRequest);
@@ -131,7 +135,8 @@ public class GiftCardLedger(IDocumentRepository<GiftCard> repository)
     }
 
     public async Task<GiftCard> IssueAsync(
-        string code, string userId, decimal amount, string currency, string provider, string providerReference, CancellationToken ct)
+        string code, string userId, decimal amount, string currency, string provider, string providerReference, CancellationToken ct,
+        string purchaseId = "")
     {
         var card = new GiftCard
         {
@@ -143,10 +148,17 @@ public class GiftCardLedger(IDocumentRepository<GiftCard> repository)
             Balance = amount,
             Provider = provider,
             ProviderReference = providerReference,
+            PurchaseId = purchaseId,
             Entries = [new GiftCardEntry { Kind = GiftCardEntryKind.Issued, Amount = amount, BalanceAfter = amount }]
         };
-        return await repository.TryCreateAsync(card, ct)
-            ? card
+        if (await repository.TryCreateAsync(card, ct))
+        {
+            return card;
+        }
+
+        var existing = await repository.GetAsync(card.Id, ct);
+        return !string.IsNullOrEmpty(purchaseId) && existing?.PurchaseId == purchaseId
+            ? existing
             : throw new InvalidOperationException("The gift card code is already in use.");
     }
 
@@ -200,6 +212,7 @@ public class GiftCardLedger(IDocumentRepository<GiftCard> repository)
                 CreatedAt = current.CreatedAt,
                 Provider = current.Provider,
                 ProviderReference = current.ProviderReference,
+                PurchaseId = current.PurchaseId,
                 Revision = revision + 1,
                 Entries =
                 [
