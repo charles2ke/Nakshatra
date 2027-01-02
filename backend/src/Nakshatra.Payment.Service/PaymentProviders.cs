@@ -19,10 +19,20 @@ public interface IPaymentProvider
     /// <summary>Provider name recorded on the payment (for example <c>simulated</c> or <c>stripe</c>).</summary>
     string Name { get; }
 
+    /// <summary>
+    /// An explicit request idempotency key identifies one charge, including concurrent retries.
+    /// Throw when the outcome is unknown; return a refusal only when it is definitive.
+    /// </summary>
     Task<GatewayResult> AuthorizeAsync(PaymentRequest request, PaymentMethod method, CancellationToken ct = default);
 
     Task<RefundResult> RefundAsync(Shared.Models.Payment payment, CancellationToken ct = default);
 }
+
+/// <summary>
+/// Opts into replaying token-only gift-card charges with an idempotency key. Implementations must
+/// deduplicate concurrent requests and return the original result, including after an unknown outcome.
+/// </summary>
+public interface IReplaySafeGiftCardPaymentProvider { }
 
 /// <summary>Wraps the built-in simulated gateway so it can be used through <see cref="IPaymentProvider"/>.</summary>
 public class SimulatedPaymentProvider : IPaymentProvider
@@ -47,7 +57,7 @@ public class StripeOptions
 /// Stripe.js and sends the resulting payment method token, so raw card data never reaches this
 /// service; requests that still carry a PAN are rejected.
 /// </summary>
-public class StripePaymentProvider : IPaymentProvider
+public class StripePaymentProvider : IPaymentProvider, IReplaySafeGiftCardPaymentProvider
 {
     private readonly HttpClient _httpClient;
     private readonly ILogger<StripePaymentProvider> _logger;
@@ -92,6 +102,10 @@ public class StripePaymentProvider : IPaymentProvider
             ["metadata[orderId]"] = request.OrderId,
             ["metadata[userId]"] = request.UserId
         };
+        if (!string.IsNullOrWhiteSpace(request.PaymentCustomerId))
+        {
+            form["customer"] = request.PaymentCustomerId;
+        }
 
         try
         {
@@ -99,15 +113,26 @@ public class StripePaymentProvider : IPaymentProvider
             {
                 Content = new FormUrlEncodedContent(form)
             };
-            httpRequest.Headers.Add("Idempotency-Key", ComputeIdempotencyKey(request.OrderId, minorUnits, currency, request.PaymentMethodToken));
+            httpRequest.Headers.Add("Idempotency-Key", request.IdempotencyKey ?? ComputeIdempotencyKey(request.OrderId, minorUnits, currency, request.PaymentMethodToken));
 
             using var response = await _httpClient.SendAsync(httpRequest, ct);
+            if ((int)response.StatusCode >= 500 || (int)response.StatusCode == 429)
+            {
+                throw new HttpRequestException("The payment provider returned an indeterminate response.");
+            }
             var body = await response.Content.ReadAsStringAsync(ct);
             using var document = JsonDocument.Parse(body);
             var root = document.RootElement;
 
             if (!response.IsSuccessStatusCode)
             {
+                if ((int)response.StatusCode != 402
+                    || !root.TryGetProperty("error", out var error)
+                    || !error.TryGetProperty("type", out var type)
+                    || type.GetString() != "card_error")
+                {
+                    throw new HttpRequestException("The payment provider returned an indeterminate response.");
+                }
                 return new GatewayResult(false, string.Empty, ReadError(root));
             }
 
@@ -115,14 +140,16 @@ public class StripePaymentProvider : IPaymentProvider
             var reference = root.TryGetProperty("id", out var idValue) ? idValue.GetString() ?? string.Empty : string.Empty;
             var masked = ReadInstrument(root, method);
 
-            return status is "succeeded" or "requires_capture"
-                ? new GatewayResult(true, masked, string.Empty, reference)
-                : new GatewayResult(false, masked, $"Stripe returned status '{status}'.", reference);
+            if (status != "succeeded" || string.IsNullOrWhiteSpace(reference))
+            {
+                throw new HttpRequestException($"Stripe returned an indeterminate payment status '{status}'.");
+            }
+            return new GatewayResult(true, masked, string.Empty, reference);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
         {
             _logger.LogError(ex, "Stripe authorization failed for order {OrderId}.", LogSanitizer.Sanitize(request.OrderId));
-            return new GatewayResult(false, string.Empty, "The payment provider is unavailable. Please try again.");
+            throw;
         }
     }
 
@@ -140,7 +167,13 @@ public class StripePaymentProvider : IPaymentProvider
 
         try
         {
-            using var response = await _httpClient.PostAsync("/v1/refunds", new FormUrlEncodedContent(form), ct);
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/refunds")
+            {
+                Content = new FormUrlEncodedContent(form)
+            };
+            request.Headers.Add("Idempotency-Key", "refund-" +
+                Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payment.ProviderReference))).ToLowerInvariant());
+            using var response = await _httpClient.SendAsync(request, ct);
             var body = await response.Content.ReadAsStringAsync(ct);
             using var document = JsonDocument.Parse(body);
 
@@ -150,6 +183,18 @@ public class StripePaymentProvider : IPaymentProvider
             }
 
             var status = document.RootElement.TryGetProperty("status", out var statusValue) ? statusValue.GetString() : null;
+            if (status == "pending" && document.RootElement.TryGetProperty("id", out var idValue)
+                && idValue.GetString() is { Length: > 0 } refundId)
+            {
+                using var lookup = await _httpClient.GetAsync($"/v1/refunds/{Uri.EscapeDataString(refundId)}", ct);
+                var lookupBody = await lookup.Content.ReadAsStringAsync(ct);
+                using var lookupDocument = JsonDocument.Parse(lookupBody);
+                if (!lookup.IsSuccessStatusCode)
+                {
+                    return new RefundResult(false, ReadError(lookupDocument.RootElement));
+                }
+                status = lookupDocument.RootElement.TryGetProperty("status", out var currentStatus) ? currentStatus.GetString() : null;
+            }
             return status switch
             {
                 "succeeded" => new RefundResult(true, string.Empty),

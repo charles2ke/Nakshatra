@@ -35,7 +35,7 @@ public class OrderStreamConsumer : EventConsumerBackgroundService
             Id = order.Id,
             OrderId = order.Id,
             Status = ShipmentStatus.Pending,
-            TrackingNumber = $"NK{order.Id[..Math.Min(8, order.Id.Length)].ToUpperInvariant()}"
+            TrackingNumber = $"NK{order.Id.ToUpperInvariant()}"
         }, ct);
     }
 }

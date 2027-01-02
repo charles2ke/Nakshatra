@@ -24,6 +24,33 @@ public static class OrderStatusUpdater
 
         return order;
     }
+
+    public static async Task<bool> ApplyPaymentStatusAsync(
+        IDocumentRepository<Order> repo, IEventPublisher publisher, Order order,
+        OrderStatus status, string note, CancellationToken ct = default)
+    {
+        var previousStatus = order.Status;
+        if (previousStatus is not (OrderStatus.Created or OrderStatus.AwaitingPayment))
+        {
+            return false;
+        }
+
+        if (previousStatus == status)
+        {
+            return true;
+        }
+
+        var changed = OrderSnapshot.Copy(order);
+        changed.Status = status;
+        changed.History.Add(new OrderStatusChange { Status = status, Note = note });
+        if (!await repo.TryReplaceAsync(o => o.Id == order.Id && o.Status == previousStatus, changed, ct))
+        {
+            return false;
+        }
+
+        await publisher.PublishAsync(Topics.OrdersStatusChanged, changed.Id, changed, ct);
+        return true;
+    }
 }
 
 /// <summary>
@@ -80,6 +107,14 @@ public class PaymentStreamConsumer : EventConsumerBackgroundService
             return;
         }
 
+        // Nobody is there to retry a failed renewal, so it is cancelled and the subscription paused.
+        var billing = scopedServices.GetRequiredService<SubscriptionBilling>();
+        if (order.SubscriptionId.Length > 0 && payment.Status == PaymentStatus.Failed)
+        {
+            await billing.PaymentFailedAsync(order, payment.FailureReason, ct);
+            return;
+        }
+
         var (status, note) = payment.Status switch
         {
             PaymentStatus.Captured => (OrderStatus.Paid, $"Payment {payment.Id} captured."),
@@ -87,6 +122,11 @@ public class PaymentStreamConsumer : EventConsumerBackgroundService
             _ => (OrderStatus.AwaitingPayment, $"Payment {payment.Id} failed: {payment.FailureReason}")
         };
 
-        await OrderStatusUpdater.ApplyAsync(repo, publisher, order, status, note, ct);
+        var updated = await OrderStatusUpdater.ApplyPaymentStatusAsync(repo, publisher, order, status, note, ct);
+        if (updated && order.SubscriptionId.Length > 0 && status == OrderStatus.Paid)
+        {
+            await billing.PaymentSucceededAsync(order, ct);
+        }
     }
+
 }

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Nakshatra.Shared.Messaging;
 using Nakshatra.Shared.Models;
 using Nakshatra.Shared.Storage;
@@ -23,23 +24,35 @@ public class OrderStreamConsumer : EventConsumerBackgroundService
     protected override async Task HandleAsync(EventEnvelope envelope, IServiceProvider scopedServices, CancellationToken ct)
     {
         var order = envelope.As<Order>();
-        if (order is null || order.BuyNow || string.IsNullOrWhiteSpace(order.UserId))
+        if (order is null || string.IsNullOrWhiteSpace(order.UserId))
         {
             return;
         }
 
-        var repo = scopedServices.GetRequiredService<IDocumentRepository<Nakshatra.Shared.Models.Cart>>();
-        await ShoppingState.ChangeCartAsync(repo, order.UserId, false, cart =>
+        if (!order.BuyNow)
         {
-            if (cart.Items.Count == 0) return StateChange.Unchanged;
-            foreach (var line in order.Items)
+            // Order.Id has a generated default, so require an identity actually present in the event.
+            using var payload = JsonDocument.Parse(envelope.Payload);
+            if (!payload.RootElement.TryGetProperty(nameof(Order.Id), out var id)
+                || id.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(id.GetString()))
+                throw new InvalidOperationException("An order id is required for cart cleanup.");
+
+            var repo = scopedServices.GetRequiredService<IDocumentRepository<Nakshatra.Shared.Models.Cart>>();
+            await ShoppingState.ChangeCartAsync(repo, order.UserId, true, cart =>
             {
-                var item = cart.Items.FirstOrDefault(i => i.ProductId == line.ProductId);
-                if (item is null) continue;
-                item.Quantity -= line.Quantity;
-                if (item.Quantity <= 0) cart.Items.Remove(item);
-            }
-            return StateChange.Changed;
-        }, ct);
+                if (cart.AppliedOrders.Contains(order.Id)) return StateChange.Unchanged;
+                foreach (var line in order.Items)
+                {
+                    var item = cart.Items.FirstOrDefault(i => i.ProductId == line.ProductId);
+                    if (item is null) continue;
+                    item.Quantity -= line.Quantity;
+                    if (item.Quantity <= 0) cart.Items.Remove(item);
+                }
+                cart.AppliedOrders.Add(order.Id);
+                return StateChange.Changed;
+            }, ct);
+        }
+
+        await scopedServices.GetRequiredService<CheckoutRecovery>().OrderPlacedAsync(order, DateTime.UtcNow, ct);
     }
 }

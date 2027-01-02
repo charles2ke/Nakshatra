@@ -355,7 +355,7 @@ select { padding: 8px; border: 1px solid var(--input-border); border-radius: var
 .address-form h2 { margin-top: 0; }
 .address-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; margin-bottom: 12px; }
 .address-fields label { display: grid; gap: 4px; font-size: 0.9rem; font-weight: 600; }
-.address-fields input { padding: 10px; border: 1px solid var(--input-border); border-radius: var(--radius-sm); font-size: 1rem; font-weight: 400; }
+.address-fields input, .address-fields select { padding: 10px; border: 1px solid var(--input-border); border-radius: var(--radius-sm); font-size: 1rem; font-weight: 400; }
 .address-form .row-actions { margin-top: 12px; }
 .address-list { list-style: none; padding: 0; margin: var(--space) 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--space); }
 .address-card { display: flex; flex-direction: column; gap: 2px; padding: 14px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
@@ -387,6 +387,16 @@ select { padding: 8px; border: 1px solid var(--input-border); border-radius: var
 .summary-lines { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; margin: 0; }
 .summary-lines dd { margin: 0; text-align: right; }
 .summary-lines .summary-total { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 1.1rem; font-weight: 700; color: var(--deal); }
+.tax-line { color: var(--muted); font-size: 0.85rem; }
+.tax-breakdown { max-width: 420px; }
+.checkout-step h3 { margin-top: 0; }
+.gift-card-code { font-family: monospace; font-size: 1.1rem; user-select: all; overflow-wrap: anywhere; }
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--space); margin: var(--space) 0; }
+.stat { padding: 16px; background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow-sm); }
+.stat dd { margin: 0; }
+.stat dd strong { font-size: 1.6rem; }
+.daily-chart { display: flex; align-items: flex-end; gap: 2px; height: 120px; margin-top: 12px; border-bottom: 1px solid var(--border); }
+.daily-bar { flex: 1; min-width: 1px; background: var(--accent); border-radius: 2px 2px 0 0; }
 .free-shipping-hint { color: var(--success); font-size: 0.9rem; }
 
 /* Orders, returns and fulfillment */

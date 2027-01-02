@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/Nakshatra.Analytics.Service/Nakshatra.Analytics.Service.csproj" />
     <Project Path="src/Nakshatra.Billing.Service/Nakshatra.Billing.Service.csproj" />
     <Project Path="src/Nakshatra.Cart.Service/Nakshatra.Cart.Service.csproj" />
     <Project Path="src/Nakshatra.Catalog.Service/Nakshatra.Catalog.Service.csproj" />

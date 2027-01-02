@@ -76,6 +76,26 @@ public class CartItem
     /// <summary>ISO 4217 code of <see cref="Price"/>, taken from the product.</summary>
     public string? Currency { get; set; }
     public int Quantity { get; set; }
+    /// <summary>Vendor selling the product; null on lines stored before it was recorded.</summary>
+    public string? VendorId { get; set; }
+    /// <summary>Catalog price before it was converted to the order's currency; null when it was not converted.</summary>
+    public decimal? OriginalPrice { get; set; }
+    public string? OriginalCurrency { get; set; }
+    /// <summary>Units of <see cref="Currency"/> per unit of <see cref="OriginalCurrency"/> used for the conversion.</summary>
+    public decimal? ExchangeRate { get; set; }
+}
+
+/// <summary>One tax charged on an order, with everything an invoice has to show for it.</summary>
+public class TaxLine
+{
+    /// <summary>Name of the tax, e.g. "VAT" or "CGST".</summary>
+    public string Name { get; set; } = string.Empty;
+    /// <summary>Where the tax applies, e.g. "DE" or "US-WA"; empty for the default rate.</summary>
+    public string Jurisdiction { get; set; } = string.Empty;
+    /// <summary>Rate as a fraction, e.g. 0.19.</summary>
+    public decimal Rate { get; set; }
+    public decimal TaxableAmount { get; set; }
+    public decimal Amount { get; set; }
 }
 
 public class Cart : IEntity
@@ -90,11 +110,13 @@ public class Cart : IEntity
     public long? Revision { get; set; }
     [JsonIgnore]
     public List<string> AppliedWishListMoves { get; set; } = new();
+    [JsonIgnore]
+    public List<string> AppliedOrders { get; set; } = new();
     [BsonIgnore]
     public decimal Subtotal => Items.Sum(i => i.Price * i.Quantity);
     /// <summary>
     /// Currency of <see cref="Subtotal"/>; null when the cart is empty or its lines are priced in
-    /// different or unknown currencies, which cannot be checked out together.
+    /// different or unknown currencies, which need a chosen currency at checkout.
     /// </summary>
     [BsonIgnore]
     public string? Currency =>
@@ -197,6 +219,13 @@ public class Order : IEntity
     /// <summary>Placed with "Buy Now", bypassing the cart, so the cart must be left untouched.</summary>
     public bool BuyNow { get; set; }
     public string ReturnReason { get; set; } = string.Empty;
+    /// <summary>Itemised taxes; they add up to <see cref="Tax"/>. Empty on orders placed before itemisation.</summary>
+    public List<TaxLine> TaxLines { get; set; } = new();
+    /// <summary>Destination the taxes were calculated for (ISO 3166 country code and region), empty for the default rate.</summary>
+    public string TaxCountry { get; set; } = string.Empty;
+    public string TaxRegion { get; set; } = string.Empty;
+    /// <summary>Subscription that placed the order; empty for orders placed by the shopper.</summary>
+    public string SubscriptionId { get; set; } = string.Empty;
 
     /// <summary>True once the goods have left the warehouse, after which cancelling must not restock them.</summary>
     public bool HasShipped() =>
@@ -237,7 +266,9 @@ public enum PaymentMethod
 {
     Card,
     UPI,
-    NetBanking
+    NetBanking,
+    /// <summary>Paid from a gift card balance.</summary>
+    GiftCard
 }
 
 public class Payment : IEntity
@@ -248,6 +279,9 @@ public class Payment : IEntity
     public decimal Amount { get; set; }
     public string Currency { get; set; } = "USD";
     public PaymentStatus Status { get; set; }
+    /// <summary>Durable acknowledgement of the refunded completion event; false until publication succeeds.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool RefundEventPublished { get; set; }
     public PaymentMethod Method { get; set; }
     public string MaskedInstrument { get; set; } = string.Empty;
     public string FailureReason { get; set; } = string.Empty;
@@ -276,6 +310,9 @@ public class Invoice : IEntity
     public string Currency { get; set; } = "USD";
     public DateTime IssuedAt { get; set; } = DateTime.UtcNow;
     public bool Paid { get; set; }
+    public List<TaxLine> TaxLines { get; set; } = new();
+    public string TaxCountry { get; set; } = string.Empty;
+    public string TaxRegion { get; set; } = string.Empty;
 }
 
 public enum MediaOwnerType

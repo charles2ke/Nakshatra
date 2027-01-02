@@ -110,7 +110,7 @@ public class PaymentProviderTests
     {
         var (provider, _) = CreateStripe(
             HttpStatusCode.PaymentRequired,
-            """{"error":{"message":"Your card was declined."}}""");
+            """{"error":{"type":"card_error","message":"Your card was declined."}}""");
         var request = new PaymentRequest("order-1", "user-1", 25m, "USD", "Card", null, null, null, null, "pm_card_chargeDeclined");
 
         var result = await provider.AuthorizeAsync(request, PaymentMethod.Card);

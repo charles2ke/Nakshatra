@@ -289,6 +289,33 @@ public partial class OrderLifecycleTests
 
         var shipment = await client.GetFromJsonAsync<Shipment>($"/api/fulfillment/shipments/{order.Id}", ServiceDefaults.JsonOptions);
         Assert.Equal(ShipmentStatus.Cancelled, shipment!.Status);
+        Assert.Equal($"NK{order.Id.ToUpperInvariant()}", shipment.TrackingNumber);
+    }
+
+    [Fact]
+    public async Task Subscription_cycles_have_distinct_tracking_numbers_and_replays_keep_existing_shipments()
+    {
+        using var fulfillment = TestHosts.Create<Nakshatra.Fulfillment.Service.ServiceMarker>();
+        using var client = fulfillment.CreateClient();
+        var events = fulfillment.Services.GetRequiredService<IEventPublisher>();
+        var subscriptionId = Guid.NewGuid().ToString("N");
+        var first = new OrderEntity { Id = $"{subscriptionId}-1" };
+        var second = new OrderEntity { Id = $"{subscriptionId}-2" };
+
+        await events.PublishAsync(Topics.OrdersCreated, first.Id, first);
+        await events.PublishAsync(Topics.OrdersCreated, second.Id, second);
+
+        var shipments = fulfillment.Services.GetRequiredService<IDocumentRepository<Shipment>>();
+        var firstShipment = (await shipments.GetAsync(first.Id))!;
+        var secondShipment = (await shipments.GetAsync(second.Id))!;
+        Assert.Equal($"NK{first.Id.ToUpperInvariant()}", firstShipment.TrackingNumber);
+        Assert.Equal($"NK{second.Id.ToUpperInvariant()}", secondShipment.TrackingNumber);
+        Assert.NotEqual(firstShipment.TrackingNumber, secondShipment.TrackingNumber);
+
+        firstShipment.TrackingNumber = "LEGACY";
+        await shipments.UpsertAsync(firstShipment);
+        await events.PublishAsync(Topics.OrdersCreated, first.Id, first);
+        Assert.Equal("LEGACY", (await shipments.GetAsync(first.Id))!.TrackingNumber);
     }
 
     [Theory]

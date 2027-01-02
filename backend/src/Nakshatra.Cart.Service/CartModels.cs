@@ -23,12 +23,12 @@ public record WishListView(string Id, string UserId, IReadOnlyList<WishListEntry
 public static class CartLines
 {
     /// <summary>Adds a quantity of a product to a cart line, merging with an existing line at the latest price.</summary>
-    public static void Add(List<CartItem> lines, string productId, string name, decimal price, string? currency, int quantity)
+    public static void Add(List<CartItem> lines, string productId, string name, decimal price, string? currency, int quantity, string? vendorId = null)
     {
         var existing = lines.FirstOrDefault(i => i.ProductId == productId);
         if (existing is null)
         {
-            lines.Add(new CartItem { ProductId = productId, Name = name, Price = price, Currency = currency, Quantity = quantity });
+            lines.Add(new CartItem { ProductId = productId, Name = name, Price = price, Currency = currency, Quantity = quantity, VendorId = vendorId });
             return;
         }
 
@@ -36,6 +36,7 @@ public static class CartLines
         existing.Name = name;
         existing.Price = price;
         existing.Currency = currency;
+        existing.VendorId = vendorId ?? existing.VendorId;
     }
 
     public static ShoppingCart Empty(string userId) => new() { Id = userId, UserId = userId };

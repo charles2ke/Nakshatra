@@ -21,6 +21,8 @@ const GROUPS: ProfileGroup[] = [
   { key: 'orders', titleKey: 'profile.group.orders', links: [
     { key: 'orders',  icon: '📦', labelKey: 'nav.orders',  to: '/orders',  allow: ALL },
     { key: 'billing', icon: '🧾', labelKey: 'nav.billing', to: '/billing', allow: ['Customer', 'Vendor', 'Admin'] },
+    { key: 'gift-cards',    icon: '🎁', labelKey: 'giftCards.title',     to: '/gift-cards',    allow: ['Customer', 'Admin'] },
+    { key: 'subscriptions', icon: '🔁', labelKey: 'subscriptions.title', to: '/subscriptions', allow: ['Customer', 'Admin'] },
   ] },
   { key: 'account', titleKey: 'profile.group.account', links: [
     { key: 'addresses',     icon: '📍', labelKey: 'nav.addresses',     to: '/addresses',     allow: ['Customer', 'Admin'] },
@@ -29,6 +31,7 @@ const GROUPS: ProfileGroup[] = [
   { key: 'selling', titleKey: 'profile.group.selling', links: [
     { key: 'inventory',      icon: '📋', labelKey: 'nav.inventory',      to: '/inventory',      allow: ['Vendor', 'Admin'] },
     { key: 'products-setup', icon: '🛍️', labelKey: 'nav.setup.products', to: '/setup/products', allow: ['Vendor', 'Admin'] },
+    { key: 'analytics',      icon: '📊', labelKey: 'analytics.title',    to: '/analytics',      allow: ['Vendor', 'Admin'] },
   ] },
   { key: 'operations', titleKey: 'profile.group.operations', links: [
     { key: 'fulfillment', icon: '🚚', labelKey: 'nav.fulfillment', to: '/fulfillment', allow: ['FulfillmentAgent', 'Admin'] },

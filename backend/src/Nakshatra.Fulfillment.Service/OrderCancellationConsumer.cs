@@ -30,7 +30,7 @@ public class OrderCancellationConsumer : EventConsumerBackgroundService
         {
             Id = order.Id,
             OrderId = order.Id,
-            TrackingNumber = $"NK{order.Id[..Math.Min(8, order.Id.Length)].ToUpperInvariant()}"
+            TrackingNumber = $"NK{order.Id.ToUpperInvariant()}"
         };
         if (shipment.Status is not (ShipmentStatus.Pending or ShipmentStatus.Packed))
         {

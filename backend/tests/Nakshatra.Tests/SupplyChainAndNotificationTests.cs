@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Nakshatra.Notification.Service;
 using Nakshatra.Shared;
 using Nakshatra.Shared.Messaging;
+using Nakshatra.Shared.Models;
 
 namespace Nakshatra.Tests;
 
@@ -113,6 +114,39 @@ public class SupplyChainAndNotificationTests : IClassFixture<NotificationHostFix
         var notification = NotificationComposer.Compose(envelope);
 
         Assert.Equal(NotificationSeverity.Warning, notification!.Severity);
+    }
+
+    [Fact]
+    public void Composer_uses_payment_identity_and_status_for_replays()
+    {
+        var payment = new Nakshatra.Shared.Models.Payment { Id = "payment-1", OrderId = "order-1", UserId = "user-1", Status = PaymentStatus.Captured };
+        var actualEvent = new EventEnvelope(Topics.PaymentsCompleted, payment.OrderId, JsonSerializer.Serialize(payment));
+        var equivalentEvent = new EventEnvelope(Topics.PaymentsCompleted, payment.OrderId,
+            JsonSerializer.Serialize(new { id = payment.Id, userId = payment.UserId, status = "Captured" }));
+
+        var captured = NotificationComposer.Compose(actualEvent)!;
+        var replay = NotificationComposer.Compose(equivalentEvent)!;
+        payment.Status = PaymentStatus.Refunded;
+        var refund = NotificationComposer.Compose(actualEvent with { Payload = JsonSerializer.Serialize(payment) })!;
+        payment.Id = "payment-2";
+        payment.Status = PaymentStatus.Captured;
+        var anotherPayment = NotificationComposer.Compose(actualEvent with { Payload = JsonSerializer.Serialize(payment) })!;
+
+        Assert.Equal(captured.Id, replay.Id);
+        Assert.NotEqual(captured.Id, refund.Id);
+        Assert.NotEqual(captured.Id, anotherPayment.Id);
+        Assert.Equal(("user-1", NotificationChannel.Email, NotificationSeverity.Info),
+            (captured.UserId, captured.Channel, captured.Severity));
+    }
+
+    [Fact]
+    public void Composer_does_not_deduplicate_payments_without_identity_or_status()
+    {
+        foreach (var payload in new[] { """{"status":"Captured"}""", """{"id":"payment-1"}""" })
+        {
+            var envelope = new EventEnvelope(Topics.PaymentsCompleted, "order-1", payload);
+            Assert.NotEqual(NotificationComposer.Compose(envelope)!.Id, NotificationComposer.Compose(envelope)!.Id);
+        }
     }
 
     [Fact]
@@ -253,6 +287,44 @@ public class SupplyChainAndNotificationTests : IClassFixture<NotificationHostFix
             (eventId, "Price drop", "Silk saree from your wish list is now 2499.00 INR, down from 2999.00 INR.", "prod-saree", "Email"),
             (notification.GetProperty("id").GetString(), notification.GetProperty("title").GetString(), notification.GetProperty("body").GetString(),
                 notification.GetProperty("reference").GetString(), notification.GetProperty("channel").GetString()));
+    }
+
+    [Fact]
+    public async Task Replayed_payment_preserves_the_read_notification_and_distinct_payments_are_not_suppressed()
+    {
+        var client = _notifications.Client;
+        var userId = $"user-{Guid.NewGuid():N}";
+        var payment = new Nakshatra.Shared.Models.Payment { UserId = userId, OrderId = $"order-{Guid.NewGuid():N}", Status = PaymentStatus.Captured };
+        var envelope = new EventEnvelope(Topics.PaymentsCompleted, payment.OrderId, JsonSerializer.Serialize(payment));
+
+        var items = Array.Empty<JsonElement>();
+        for (var attempt = 0; attempt < 40 && items.Length == 0; attempt++)
+        {
+            (await client.PostAsJsonAsync("/internal/events", envelope, ServiceDefaults.JsonOptions)).EnsureSuccessStatusCode();
+            items = (await client.GetFromJsonAsync<JsonElement>($"/api/notifications?userId={userId}", ServiceDefaults.JsonOptions))
+                .GetProperty("items").EnumerateArray().ToArray();
+            if (items.Length == 0) await Task.Delay(50);
+        }
+        var first = Assert.Single(items);
+        var id = first.GetProperty("id").GetString();
+        (await client.PostAsJsonAsync($"/api/notifications/{Uri.EscapeDataString(id!)}/read", new { }, ServiceDefaults.JsonOptions))
+            .EnsureSuccessStatusCode();
+        (await client.PostAsJsonAsync("/internal/events", envelope, ServiceDefaults.JsonOptions)).EnsureSuccessStatusCode();
+
+        var afterReplay = await client.GetFromJsonAsync<JsonElement>($"/api/notifications?userId={userId}", ServiceDefaults.JsonOptions);
+        Assert.Equal(0, afterReplay.GetProperty("unreadCount").GetInt32());
+        Assert.True(Assert.Single(afterReplay.GetProperty("items").EnumerateArray()).GetProperty("read").GetBoolean());
+
+        payment.Status = PaymentStatus.Refunded;
+        (await client.PostAsJsonAsync("/internal/events", envelope with { Payload = JsonSerializer.Serialize(payment) }, ServiceDefaults.JsonOptions))
+            .EnsureSuccessStatusCode();
+        payment.Id = Guid.NewGuid().ToString("N");
+        payment.Status = PaymentStatus.Failed;
+        (await client.PostAsJsonAsync("/internal/events", envelope with { Payload = JsonSerializer.Serialize(payment) }, ServiceDefaults.JsonOptions))
+            .EnsureSuccessStatusCode();
+        var feed = await client.GetFromJsonAsync<JsonElement>($"/api/notifications?userId={userId}", ServiceDefaults.JsonOptions);
+        Assert.Equal(3, feed.GetProperty("items").GetArrayLength());
+        Assert.Equal(2, feed.GetProperty("unreadCount").GetInt32());
     }
 
     [Fact]

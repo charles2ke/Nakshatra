@@ -18,16 +18,80 @@ public record RefundOutcome(RefundStatus Status, string Error = "");
 /// <summary>Refund path shared by the refund endpoint and automatic refunds of cancelled orders.</summary>
 public static class PaymentRefunds
 {
+    private static readonly SemaphoreSlim[] RefundLocks = Enumerable.Range(0, 256).Select(_ => new SemaphoreSlim(1, 1)).ToArray();
+
     public static async Task<RefundOutcome> RefundAsync(
         Shared.Models.Payment payment,
         IDocumentRepository<Shared.Models.Payment> repo,
         IEventPublisher publisher,
         IPaymentProvider provider,
+        GiftCardLedger giftCards,
         CancellationToken ct = default)
+    {
+        var gate = RefundLocks[(int)((uint)StringComparer.Ordinal.GetHashCode(payment.Id) % (uint)RefundLocks.Length)];
+        await gate.WaitAsync(ct);
+        Shared.Models.Payment? publishedPayment = null;
+        RefundOutcome outcome;
+        try
+        {
+            var current = await repo.GetAsync(payment.Id, ct);
+            if (current is null)
+            {
+                return new RefundOutcome(RefundStatus.NotRefundable, "The payment no longer exists.");
+            }
+
+            outcome = await RefundCoreAsync(current, repo, provider, giftCards, ct);
+            if (outcome.Status == RefundStatus.Refunded)
+            {
+                payment.Status = PaymentStatus.Refunded;
+                current.Status = PaymentStatus.Refunded;
+                publishedPayment = current;
+            }
+        }
+        finally
+        {
+            gate.Release();
+        }
+        if (publishedPayment is not null)
+        {
+            await PublishRefundAsync(publishedPayment, repo, publisher, ct);
+        }
+        return outcome;
+    }
+
+    public static async Task PublishRefundAsync(
+        Shared.Models.Payment payment, IDocumentRepository<Shared.Models.Payment> repo,
+        IEventPublisher publisher, CancellationToken ct = default)
+    {
+        if (payment.Status != PaymentStatus.Refunded || payment.RefundEventPublished)
+        {
+            return;
+        }
+        await publisher.PublishAsync(Topics.PaymentsCompleted, payment.OrderId, payment, ct);
+        var published = CopyRefund(payment);
+        published.RefundEventPublished = true;
+        await repo.TryReplaceAsync(p => p.Id == payment.Id && p.Status == PaymentStatus.Refunded
+            && !p.RefundEventPublished, published, ct);
+    }
+
+    private static async Task<RefundOutcome> RefundCoreAsync(
+        Shared.Models.Payment payment,
+        IDocumentRepository<Shared.Models.Payment> repo,
+        IPaymentProvider provider,
+        GiftCardLedger giftCards,
+        CancellationToken ct)
     {
         if (payment.Status != PaymentStatus.Captured)
         {
             return new RefundOutcome(RefundStatus.NotRefundable, "Only captured payments can be refunded.");
+        }
+
+        if (payment.Provider == OrderPayments.GiftCardProvider)
+        {
+            return await giftCards.GiveBackAsync(
+                payment.ProviderReference, GiftCardEntryKind.Refunded, payment.Amount, payment.OrderId, payment.Id, ct)
+                ? await CompleteAsync(payment, repo, ct)
+                : new RefundOutcome(RefundStatus.ProviderFailed, "The gift card no longer exists.");
         }
 
         if (!string.IsNullOrWhiteSpace(payment.Provider) && !string.Equals(payment.Provider, provider.Name, StringComparison.OrdinalIgnoreCase))
@@ -43,11 +107,29 @@ public static class PaymentRefunds
             return new RefundOutcome(RefundStatus.ProviderFailed, refund.FailureReason);
         }
 
-        payment.Status = PaymentStatus.Refunded;
-        await repo.UpsertAsync(payment, ct);
-        await publisher.PublishAsync(Topics.PaymentsCompleted, payment.OrderId, payment, ct);
+        return await CompleteAsync(payment, repo, ct);
+    }
+
+    private static async Task<RefundOutcome> CompleteAsync(
+        Shared.Models.Payment payment, IDocumentRepository<Shared.Models.Payment> repo, CancellationToken ct)
+    {
+        var refunded = CopyRefund(payment);
+        if (!await repo.TryReplaceAsync(p => p.Id == payment.Id && p.Status == PaymentStatus.Captured, refunded, ct)
+            && (await repo.GetAsync(payment.Id, ct))?.Status != PaymentStatus.Refunded)
+        {
+            throw new InvalidOperationException($"Refunded payment '{payment.Id}' could not be recorded.");
+        }
         return new RefundOutcome(RefundStatus.Refunded);
     }
+
+    private static Shared.Models.Payment CopyRefund(Shared.Models.Payment payment) => new()
+    {
+        Id = payment.Id, OrderId = payment.OrderId, UserId = payment.UserId,
+        Amount = payment.Amount, Currency = payment.Currency, Status = PaymentStatus.Refunded,
+        Method = payment.Method, MaskedInstrument = payment.MaskedInstrument,
+        FailureReason = payment.FailureReason, Provider = payment.Provider,
+        ProviderReference = payment.ProviderReference, CreatedAt = payment.CreatedAt
+    };
 }
 
 /// <summary>
@@ -79,10 +161,11 @@ public class RefundOnCancellationConsumer : EventConsumerBackgroundService
         var repo = scopedServices.GetRequiredService<IDocumentRepository<Shared.Models.Payment>>();
         var publisher = scopedServices.GetRequiredService<IEventPublisher>();
         var provider = scopedServices.GetRequiredService<IPaymentProvider>();
+        var giftCards = scopedServices.GetRequiredService<GiftCardLedger>();
 
         foreach (var payment in await repo.FindAsync(p => p.OrderId == order.Id && p.Status == PaymentStatus.Captured, ct))
         {
-            var outcome = await PaymentRefunds.RefundAsync(payment, repo, publisher, provider, ct);
+            var outcome = await PaymentRefunds.RefundAsync(payment, repo, publisher, provider, giftCards, ct);
             if (outcome.Status != RefundStatus.Refunded)
             {
                 _logger.LogWarning(

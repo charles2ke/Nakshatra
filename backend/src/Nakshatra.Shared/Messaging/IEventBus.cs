@@ -18,6 +18,9 @@ public static class Topics
     public const string ProductsBackInStock = "products.back-in-stock";
     public const string ProductsPriceDropped = "products.price-dropped";
     public const string WishListPriceDropped = "wishlist.price-dropped";
+    public const string CheckoutAbandoned = "checkout.abandoned";
+    public const string SubscriptionPaymentDue = "subscriptions.payment-due";
+    public const string SubscriptionPaused = "subscriptions.paused";
 }
 
 public record EventEnvelope(string Topic, string Key, string Payload)

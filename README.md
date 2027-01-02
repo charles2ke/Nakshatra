@@ -41,7 +41,7 @@ pages available to customers, vendors, admins or fulfillment agents.
 flowchart LR
     U([Customers, vendors,<br/>admins, agents]) --> P[React portal]
     P -->|/api/*| G[API gateway<br/>YARP]
-    G --> S[14 domain services<br/>catalog, search, cart, order,<br/>payment, billing, fulfillment,<br/>inventory, supply chain, media,<br/>recommendation, notification,<br/>user, vendor]
+    G --> S[15 domain services<br/>catalog, search, cart, order,<br/>payment, billing, fulfillment,<br/>inventory, supply chain, media,<br/>recommendation, notification,<br/>user, vendor, analytics]
     S --> M[(MongoDB)]
     S --> R[(Redis)]
     S <--> K[(Kafka)]
@@ -60,7 +60,7 @@ flowchart LR
 | Path | Contents |
 |------|----------|
 | `backend/src/Nakshatra.Gateway` | YARP reverse proxy, the only entry point for `/api/*` |
-| `backend/src/Nakshatra.*.Service` | The 14 domain microservices (ASP.NET Core minimal APIs) |
+| `backend/src/Nakshatra.*.Service` | The 15 domain microservices (ASP.NET Core minimal APIs) |
 | `backend/src/Nakshatra.Shared` | Shared models, storage, caching, messaging and `ServiceDefaults` |
 | `backend/tests/Nakshatra.Tests` | Unit and endpoint tests |
 | `frontend/` | React + Vite portal, i18n (bn/de/en/es/fr/ga/hi/it/zh) and Playwright e2e tests |
@@ -88,6 +88,11 @@ Restricted routes render an "access restricted" message instead of failing.
 Customers can cancel their own orders, and admins any order, until it ships. Cancelling returns the
 reserved stock, refunds a captured payment and stops the shipment. Checkout reports stock-outs
 before payment is taken, and the header shows the cart size and the number of unread notifications.
+The payment service also periodically reconciles captured payments against cancelled or returned orders,
+so captures recorded after cancellation and transient refund failures are retried. Refunds require the
+original provider to remain configured; unresolved provider outcomes may require manual reconciliation.
+Refund completion events are acknowledged durably and retried after publication failures without
+refunding again; downstream consumers must tolerate duplicate completion events.
 
 The shopping experience follows the familiar large-marketplace patterns:
 
@@ -111,9 +116,44 @@ The shopping experience follows the familiar large-marketplace patterns:
   when added, the shopper gets a notification, also sent by email when SMTP is configured), an
   address book with a default address, coupon codes,
   Standard / Expedited / One-Day delivery with an estimated delivery date, free standard shipping
-  above a threshold, and gift wrap with a gift message. Each line keeps its product's currency, and
-  fees and coupons are not converted, so a cart that mixes currencies must be split (save some
-  lines for later) before checkout.
+  above a threshold, and gift wrap with a gift message. Each line keeps its product's currency; at
+  checkout the shopper picks one currency, and prices, fees and fixed coupons are converted to it
+  before payment. The built-in exchange rates are illustrative (`Currency:Rates:<CODE>` overrides
+  them, in units per US dollar).
+- **Tax and invoices** — checkout and invoices itemise tax for the destination (US state sales tax,
+  VAT, Indian GST, Canadian GST/HST/PST). The built-in rates are simplified and are not tax advice:
+  check them, and override them with `Tax:Rates:<COUNTRY>[-REGION]`, before real sales. Rates are
+  fractions from `0` to `1`, such as `0.19` for 19%.
+- **Gift cards** — buy one, look up its balance, pay all or part of an order with it, and get
+  refunds back on it. The browser keeps a recovery capability until the buyer confirms saving the code;
+  keep browser data and retry an unresolved purchase with the original payment details rather than buying again.
+  Purchases started in separate tabs retain separate recovery records. Review another pending purchase
+  to move past an unresolved one; acknowledging a code removes only that purchase's record.
+  Treat browser storage as sensitive: anyone with access to it can recover the card. Demo mode is not
+  suitable for real funds.
+  API clients must supply a fresh cryptographically random 32-byte lowercase hex `purchaseKey` for each
+  purchase and retain it securely until delivery. Retries must use the same key and purchase parameters;
+  `recoverOnly: true` recovers a captured purchase without charging. The payment service stores only a hash
+  of the capability, not the code or card credentials. Only token-only requests to a provider with an
+  explicit replay guarantee can be sent again
+  after an unknown outcome; attempts using raw card details or no token require manual reconciliation
+  if their result is unknown. A crash before sending such an attempt also requires reconciliation.
+  Legacy pending purchase intents require manual reconciliation. Pending ambiguous Stripe charges older than 23 hours
+  require manual reconciliation instead of automatic retry, because provider idempotency records can expire;
+  cached provider errors can also require reconciliation before that deadline.
+  Durable recovery requires MongoDB; the in-memory store is lost on restart. The current API has no
+  purchaser authentication, so possession of the capability is sufficient for recovery.
+- **Subscriptions** — subscribe to a product at a discount, with automatic orders and billing;
+  pause, resume or cancel at any time. A declined card pauses the subscription and notifies the
+  shopper. Card saving works with the simulated gateway only: with Stripe it is refused, because
+  the portal does not tokenise cards.
+- **Checkout reminders** — a shopper who leaves checkout gets one email (when SMTP is configured)
+  or in-app notification with a link back (after `CheckoutRecovery:DelayMinutes`, 60 by default;
+  set `Portal:BaseUrl` to the portal's address). Nothing is sent once the order is paid.
+- **Analytics** — admins and vendors see sales, conversion, return rate and top products. The
+  service counts only events it has received, so earlier orders are missing, and like the rest of
+  the API it does not authenticate callers. Legacy cart events without an occurrence timestamp
+  are omitted because their activity date cannot be recovered.
 - **After purchase** — order search and status/time filters, estimated delivery on each order,
   *Buy it again*, and returns within 30 days of delivery: the fulfillment agent receives the
   return, which restocks the items and refunds the payment.
@@ -137,13 +177,16 @@ docker compose up --build
 Prerequisites: the .NET 11 SDK and Node.js 26, the versions the Docker images and the Pages
 workflow build with.
 
-Backend (any service; the gateway expects services on ports 5001–5014):
+Backend (any service; the gateway expects services on ports 5001–5015):
 
 ```bash
 dotnet build backend/Nakshatra.slnx
 dotnet run --project backend/src/Nakshatra.Gateway
 dotnet run --project backend/src/Nakshatra.Catalog.Service
 ```
+
+For analytics started without its launch profile, set its URL to `http://localhost:5015`
+to match the local gateway; containers configure port 8080 instead.
 
 Frontend (see [`frontend/README.md`](frontend/README.md) for details, including how to add a
 locale):

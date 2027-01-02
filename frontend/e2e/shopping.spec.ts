@@ -296,7 +296,7 @@ test('cart items can be saved for later and moved back', async ({ page }) => {
   await expect(page.getByTestId('saved-for-later')).toHaveCount(0);
 });
 
-test('a cart mixing currencies prices each line in its own currency and cannot be checked out', async ({ page }) => {
+test('a cart mixing currencies prices each line in its own currency and can be checked out', async ({ page }) => {
   await mockAllApis(page);
   await injectCustomerPersona(page);
   const lamp = { productId: 'p5', name: 'Brass Lamp', price: 42, quantity: 1, currency: 'USD' };
@@ -307,10 +307,9 @@ test('a cart mixing currencies prices each line in its own currency and cannot b
   await expect(page.getByTestId('cart-price-p1')).toHaveText('₹2,999.00');
   await expect(page.getByTestId('cart-price-p5')).toHaveText('$42.00');
   await expect(page.getByTestId('cart-mixed-currencies')).toHaveText(
-    "Your cart has items priced in different currencies, which can't be checked out together. Save some for later to check out the rest.");
+    'Your cart has items priced in different currencies. At checkout they are converted into one currency of your choice.');
   await expect(page.getByTestId('cart-subtotal')).toHaveCount(0);
-  await expect(page.getByTestId('checkout-btn')).toBeDisabled();
-  await expect(page.getByTestId('checkout-btn')).toHaveAccessibleDescription(/different currencies/);
+  await expect(page.getByTestId('checkout-btn')).toBeEnabled();
   await page.screenshot({ path: ss('cart-mixed-currencies'), fullPage: true });
 
   await page.getByTestId('save-for-later-p5').click();

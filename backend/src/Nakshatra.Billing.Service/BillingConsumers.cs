@@ -1,3 +1,4 @@
+using System.Globalization;
 using Nakshatra.Shared.Http;
 using Nakshatra.Shared.Messaging;
 using Nakshatra.Shared.Models;
@@ -82,11 +83,12 @@ public static class InvoiceFactory
         }
 
         var lines = order.Items
-            .Select(i => new InvoiceLine { Description = $"{i.Name} x{i.Quantity}", Amount = i.Price * i.Quantity })
+            .Select(i => new InvoiceLine { Description = $"{i.Name} x{i.Quantity}{DescribeConversion(i)}", Amount = i.Price * i.Quantity })
             .ToList();
         if (order.Discount > 0)
         {
-            var description = string.IsNullOrWhiteSpace(order.CouponCode) ? "Discount" : $"Discount ({order.CouponCode})";
+            var description = !string.IsNullOrWhiteSpace(order.CouponCode) ? $"Discount ({order.CouponCode})"
+                : string.IsNullOrWhiteSpace(order.SubscriptionId) ? "Discount" : "Subscription discount";
             lines.Add(new InvoiceLine { Description = description, Amount = -order.Discount });
         }
 
@@ -100,7 +102,12 @@ public static class InvoiceFactory
             lines.Add(new InvoiceLine { Description = "Gift wrap", Amount = order.GiftWrapFee });
         }
 
-        lines.Add(new InvoiceLine { Description = "Tax", Amount = order.Tax });
+        if (order.TaxLines.Count == 0)
+        {
+            lines.Add(new InvoiceLine { Description = "Tax", Amount = order.Tax });
+        }
+
+        lines.AddRange(order.TaxLines.Select(tax => new InvoiceLine { Description = DescribeTax(tax), Amount = tax.Amount }));
 
         var invoice = new Invoice
         {
@@ -110,10 +117,24 @@ public static class InvoiceFactory
             Subtotal = order.Subtotal,
             Tax = order.Tax,
             Total = order.Total,
-            Lines = lines
+            Lines = lines,
+            TaxLines = order.TaxLines,
+            TaxCountry = order.TaxCountry,
+            TaxRegion = order.TaxRegion
         };
 
         await repo.UpsertAsync(invoice, ct);
         return invoice;
     }
+
+    private static string DescribeConversion(CartItem item) =>
+        item is { OriginalPrice: { } price, ExchangeRate: { } rate }
+            ? string.Create(CultureInfo.InvariantCulture, $" ({price:0.00} {item.OriginalCurrency} each at {rate:0.######})")
+            : string.Empty;
+
+    /// <summary>The default rate has no jurisdiction and keeps its plain "Tax" line.</summary>
+    private static string DescribeTax(TaxLine tax) =>
+        tax.Jurisdiction.Length == 0
+            ? tax.Name
+            : string.Create(CultureInfo.InvariantCulture, $"{tax.Name} {tax.Rate * 100:0.###}% ({tax.Jurisdiction})");
 }

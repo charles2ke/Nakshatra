@@ -13,6 +13,44 @@ async function switchTo(page: Page, id: string) {
   await page.getByTestId(`persona-option-${id}`).click();
 }
 
+test('a stale subscription mutation reload cannot hide the new persona subscriptions', async ({ page }) => {
+  await mockAllApis(page);
+  await injectCustomerPersona(page);
+  const pending = gate();
+  const reloadStarted = gate();
+  let changed = false;
+  const subscription = {
+    id: 's1', userId: 'u1', productId: 'p1', productName: 'First shopper', quantity: 1, interval: 'Monthly', status: 'Active',
+    discountPercent: 5, shippingAddress: 'x', nextBillingAt: '2024-07-01T10:00:00Z', createdAt: '2024-06-01T10:00:00Z',
+    pendingOrderId: '', lastOrderId: '', lastError: '',
+  };
+  await page.route('**/api/subscriptions/user/u1', async route => {
+    if (changed) {
+      reloadStarted.release();
+      await pending.wait;
+    }
+    await route.fulfill({ json: [subscription] });
+  });
+  await page.route('**/api/subscriptions/user/u3', route => route.fulfill({
+    json: [{ ...subscription, id: 's3', userId: 'u3', productName: 'Second shopper' }],
+  }));
+  await page.route('**/api/subscriptions/s1/pause', route => {
+    changed = true;
+    return route.fulfill({ json: { ...subscription, status: 'Paused' } });
+  });
+  await page.goto('/subscriptions');
+  await page.getByTestId('subscription-pause-s1').click();
+  await reloadStarted.wait;
+  await switchTo(page, 'u3');
+  await expect(page.getByTestId('subscription-s3')).toBeVisible();
+  const response = page.waitForResponse(r => r.url().endsWith('/api/subscriptions/user/u1'));
+  pending.release();
+  await (await response).finished();
+  await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)));
+  await expect(page.getByTestId('subscription-s3')).toBeVisible();
+  await expect(page.getByTestId('subscriptions-empty')).toHaveCount(0);
+});
+
 test('a previous shopper submission cannot reload their review view', async ({ page }) => {
   await mockAllApis(page);
   await injectCustomerPersona(page);
