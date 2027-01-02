@@ -75,6 +75,40 @@ public class OrderPaymentsRecoveryTests
         Assert.Equal(2, (await fixture.Payments.ListAsync()).Count(p => p.Method == PaymentMethod.Card));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Published_decline_can_be_replaced_only_after_its_lease_expires(bool expired)
+    {
+        var fixture = new Fixture(30);
+        fixture.Provider.Results.Enqueue(new GatewayResult(false, "", "declined"));
+        Assert.Equal(400, (await fixture.Service.ChargeAsync(fixture.Request(null, "pm_decline"), default)).StatusCode);
+        var declined = (await fixture.Attempts.GetAsync(fixture.Order.Id))!;
+        var leased = declined.Copy();
+        leased.Owner = "previous-owner";
+        leased.LeaseUntil = expired ? DateTime.UtcNow.AddMinutes(-1) : DateTime.UtcNow.AddMinutes(1);
+        leased.Revision++;
+        await fixture.Attempts.UpsertAsync(leased);
+
+        var result = await fixture.Service.ChargeAsync(fixture.Request(null, "pm_new"), default);
+
+        Assert.Equal(expired ? 201 : 409, result.StatusCode);
+        var current = (await fixture.Attempts.GetAsync(fixture.Order.Id))!;
+        Assert.Equal(expired ? 2 : 1, fixture.Provider.Calls.Count);
+        if (expired)
+        {
+            Assert.NotEqual(leased.AttemptId, current.AttemptId);
+            Assert.True(current.Revision > leased.Revision);
+            Assert.False(await fixture.Attempts.TryReplaceAsync(
+                a => a.Id == leased.Id && a.Revision == leased.Revision && a.Owner == leased.Owner, leased));
+        }
+        else
+        {
+            Assert.Equal(leased.AttemptId, current.AttemptId);
+            Assert.Equal(leased.Revision, current.Revision);
+        }
+    }
+
     [Fact]
     public async Task Published_subscription_decline_is_replayed_without_another_authorization()
     {

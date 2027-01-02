@@ -145,8 +145,10 @@ public class OrderPayments(
         {
             intended.Revision = existing.Revision + 1;
             var revision = existing.Revision;
+            var now = DateTime.UtcNow;
             if (!await attempts.TryReplaceAsync(a => a.Id == order.Id && a.Revision == revision
-                && a.State == "Declined" && a.EventPublished && !a.Subscription && a.Owner == "", intended, ct))
+                && a.State == "Declined" && a.EventPublished && !a.Subscription
+                && (a.Owner == "" || a.LeaseUntil <= now), intended, ct))
             {
                 return ChargeOutcome.Error(StatusCodes.Status409Conflict, "A payment attempt is already in progress.");
             }
