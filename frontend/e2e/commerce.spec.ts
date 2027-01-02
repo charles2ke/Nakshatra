@@ -102,6 +102,106 @@ test('a reminder resumes the unpaid order, and a gift card pays part of it', asy
   expect((await payment).postDataJSON()).toMatchObject({ orderId: ORDER.id, amount: 3539, method: 'UPI', giftCardCode: 'NKGC-CODE', giftCardAmount: 1000 });
 });
 
+test('gift card lookup blocks other lookups and payment, including after a failure', async ({ page }) => {
+  await mockAllApis(page);
+  await injectCustomerPersona(page);
+  await page.route(`**/api/orders/${ORDER.id}`, route => route.fulfill({ json: AWAITING }));
+  let releaseLookup!: () => void;
+  const lookupReady = new Promise<void>(resolve => { releaseLookup = resolve; });
+  let lookups = 0;
+  let payments = 0;
+  await page.route('**/api/gift-cards/balance', async route => {
+    lookups++;
+    if (lookups === 1) {
+      await lookupReady;
+      return route.fulfill({ status: 404, json: { detail: 'Gift card was not found.' } });
+    }
+    return route.fulfill({ json: GIFT_CARD });
+  });
+  await page.route('**/api/payments', route => {
+    payments++;
+    return route.fulfill({ json: {} });
+  });
+  await page.goto(`/checkout?order=${ORDER.id}`);
+  await page.getByTestId('gift-card-input').fill('WRONG');
+  await page.getByTestId('gift-card-input').evaluate(input => {
+    const form = input.closest('form')!;
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    (document.querySelector('[data-testid="pay-btn"]') as HTMLButtonElement).click();
+  });
+  await expect.poll(() => lookups).toBe(1);
+  await expect(page.getByTestId('gift-card-input')).toBeDisabled();
+  await expect(page.getByTestId('gift-card-apply')).toBeDisabled();
+  await expect(page.getByTestId('pay-btn')).toBeDisabled();
+  await page.getByTestId('gift-card-input').evaluate(input => {
+    input.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  });
+  expect(lookups).toBe(1);
+  expect(payments).toBe(0);
+
+  releaseLookup();
+  await expect(page.getByTestId('gift-card-error')).toBeVisible();
+  await expect(page.getByTestId('pay-btn')).toBeEnabled();
+  await page.getByTestId('gift-card-input').fill('NKGC-CODE');
+  await page.getByTestId('gift-card-apply').click();
+  await expect(page.getByTestId('gift-card-due')).toHaveText('₹2,539.00');
+  expect(lookups).toBe(2);
+  await page.getByTestId('payment-method').selectOption('UPI');
+  const payment = page.waitForRequest(r => r.method() === 'POST' && new URL(r.url()).pathname === '/api/payments');
+  await page.getByTestId('pay-btn').click();
+  expect((await payment).postDataJSON()).toMatchObject({ giftCardCode: 'NKGC-CODE', giftCardAmount: 1000 });
+});
+
+test('payment blocks gift card changes and duplicate submissions until it fails', async ({ page }) => {
+  await mockAllApis(page);
+  await injectCustomerPersona(page);
+  await page.route(`**/api/orders/${ORDER.id}`, route => route.fulfill({ json: AWAITING }));
+  let lookups = 0;
+  await page.route('**/api/gift-cards/balance', route => {
+    lookups++;
+    return route.fulfill({ json: GIFT_CARD });
+  });
+  let releasePayment!: () => void;
+  const paymentReady = new Promise<void>(resolve => { releasePayment = resolve; });
+  let payments = 0;
+  await page.route('**/api/payments', async route => {
+    payments++;
+    await paymentReady;
+    return route.fulfill({ status: 503, json: { detail: 'Payment failed.' } });
+  });
+  await page.goto(`/checkout?order=${ORDER.id}`);
+  await page.getByTestId('gift-card-input').fill('NKGC-CODE');
+  await page.getByTestId('gift-card-apply').click();
+  await expect(page.getByTestId('gift-card-due')).toBeVisible();
+  await page.getByTestId('payment-method').selectOption('UPI');
+  await page.getByTestId('pay-btn').evaluate(button => {
+    (button as HTMLButtonElement).click();
+    (button as HTMLButtonElement).click();
+    (document.querySelector('[data-testid="gift-card-remove"]') as HTMLButtonElement).click();
+    document.querySelector('[data-testid="gift-card-input"]')!.closest('form')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  });
+  await expect.poll(() => payments).toBe(1);
+  await expect(page.getByTestId('gift-card-input')).toBeDisabled();
+  await expect(page.getByTestId('gift-card-apply')).toBeDisabled();
+  await expect(page.getByTestId('gift-card-remove')).toBeDisabled();
+  await expect(page.getByTestId('gift-card-due')).toHaveText('₹2,539.00');
+  await expect(page.getByTestId('pay-btn')).toBeDisabled();
+  await page.getByTestId('gift-card-input').evaluate(input => {
+    input.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  });
+  expect(lookups).toBe(1);
+  expect(payments).toBe(1);
+
+  releasePayment();
+  await expect(page.getByTestId('checkout-error')).toBeVisible();
+  await expect(page.getByTestId('gift-card-remove')).toBeEnabled();
+  await expect(page.getByTestId('pay-btn')).toBeEnabled();
+  await page.getByTestId('gift-card-remove').click();
+  await expect(page.getByTestId('gift-card-due')).toHaveCount(0);
+});
+
 test('checkout context changes clear a placed order when recovery fails or the shopper changes', async ({ page }) => {
   await mockAllApis(page);
   await injectCustomerPersona(page);

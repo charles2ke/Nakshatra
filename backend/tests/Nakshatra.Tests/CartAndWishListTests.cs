@@ -314,6 +314,16 @@ public class CartAndWishListTests
         Assert.Equal(buyNow ? 3 : 2, cart.Items.Single(i => i.ProductId == "ordered").Quantity);
         Assert.Equal(1, cart.Items.Single(i => i.ProductId == "other").Quantity);
         Assert.Equal("saved", Assert.Single(cart.SavedForLater).ProductId);
+
+        await ShoppingState.ChangeCartAsync(carts, userId, false, current =>
+        {
+            current.Items.Single(i => i.ProductId == "ordered").Quantity++;
+            return StateChange.Changed;
+        }, CancellationToken.None);
+        await new TestOrderConsumer(services).ConsumeAsync(order);
+        cart = (await carts.GetAsync(userId))!;
+        Assert.Equal(buyNow ? 4 : 3, cart.Items.Single(i => i.ProductId == "ordered").Quantity);
+        Assert.Equal(buyNow ? Array.Empty<string>() : new[] { order.Id }, cart.AppliedOrders);
     }
 
     [Theory]
@@ -337,7 +347,144 @@ public class CartAndWishListTests
 
         Assert.Equal(order.Id, (await sessions.GetAsync($"order:{order.Id}"))!.OrderId);
         if (createCart) Assert.Single((await carts.GetAsync(userId))!.Items);
-        else Assert.Null(await carts.GetAsync(userId));
+        else
+        {
+            var cart = (await carts.GetAsync(userId))!;
+            Assert.Empty(cart.Items);
+            Assert.Equal(new[] { order.Id }, cart.AppliedOrders);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Order_receipt_prevents_replay_after_cart_was_missing_or_empty(bool missing)
+    {
+        var userId = $"user-{Guid.NewGuid():N}";
+        var carts = new InMemoryDocumentRepository<CartEntity>($"carts-{Guid.NewGuid():N}");
+        var sessions = new InMemoryDocumentRepository<CheckoutSession>($"sessions-{Guid.NewGuid():N}");
+        if (!missing) await carts.UpsertAsync(new CartEntity { Id = userId, UserId = userId });
+        using var services = OrderConsumerServices(carts, sessions);
+        var order = new OrderEntity { UserId = userId, Items = { new CartItem { ProductId = "ordered", Quantity = 1 } } };
+        var consumer = new TestOrderConsumer(services);
+
+        await consumer.ConsumeAsync(order);
+        await ShoppingState.ChangeCartAsync(carts, userId, true, cart =>
+        {
+            cart.Items.Add(new CartItem { ProductId = "ordered", Quantity = 2 });
+            return StateChange.Changed;
+        }, CancellationToken.None);
+        await consumer.ConsumeAsync(order);
+
+        var result = (await carts.GetAsync(userId))!;
+        Assert.Equal(2, Assert.Single(result.Items).Quantity);
+        Assert.Equal(new[] { order.Id }, result.AppliedOrders);
+    }
+
+    [Fact]
+    public async Task Concurrent_order_replays_subtract_once_and_other_orders_still_apply()
+    {
+        var userId = $"user-{Guid.NewGuid():N}";
+        var carts = new FaultingRepository<CartEntity>(new InMemoryDocumentRepository<CartEntity>($"carts-{Guid.NewGuid():N}"));
+        var sessions = new InMemoryDocumentRepository<CheckoutSession>($"sessions-{Guid.NewGuid():N}");
+        await carts.UpsertAsync(new CartEntity
+        {
+            Id = userId, UserId = userId,
+            Items = { new CartItem { ProductId = "ordered", Quantity = 5 } }
+        });
+        using var services = OrderConsumerServices(carts, sessions);
+        var order = new OrderEntity { UserId = userId, Items = { new CartItem { ProductId = "ordered", Quantity = 1 } } };
+        var consumer = new TestOrderConsumer(services);
+        carts.SynchronizeNextTwoWrites();
+
+        await Task.WhenAll(consumer.ConsumeAsync(order), consumer.ConsumeAsync(order));
+        var next = new OrderEntity { UserId = userId, Items = { new CartItem { ProductId = "ordered", Quantity = 2 } } };
+        await consumer.ConsumeAsync(next);
+
+        var result = (await carts.GetAsync(userId))!;
+        Assert.Equal(2, Assert.Single(result.Items).Quantity);
+        Assert.Equal(new[] { order.Id, next.Id }, result.AppliedOrders);
+    }
+
+    [Fact]
+    public async Task Concurrent_order_replays_create_one_receipt_when_cart_is_missing()
+    {
+        var userId = $"user-{Guid.NewGuid():N}";
+        var carts = new FaultingRepository<CartEntity>(new InMemoryDocumentRepository<CartEntity>($"carts-{Guid.NewGuid():N}"));
+        var sessions = new InMemoryDocumentRepository<CheckoutSession>($"sessions-{Guid.NewGuid():N}");
+        using var services = OrderConsumerServices(carts, sessions);
+        var order = new OrderEntity { UserId = userId, Items = { new CartItem { ProductId = "ordered", Quantity = 1 } } };
+        var consumer = new TestOrderConsumer(services);
+        carts.SynchronizeNextTwoWrites();
+
+        await Task.WhenAll(consumer.ConsumeAsync(order), consumer.ConsumeAsync(order));
+        await ShoppingState.ChangeCartAsync(carts, userId, true, cart =>
+        {
+            cart.Items.Add(new CartItem { ProductId = "ordered", Quantity = 1 });
+            return StateChange.Changed;
+        }, CancellationToken.None);
+        await consumer.ConsumeAsync(order);
+
+        var result = (await carts.GetAsync(userId))!;
+        Assert.Equal(1, Assert.Single(result.Items).Quantity);
+        Assert.Equal(new[] { order.Id }, result.AppliedOrders);
+    }
+
+    [Fact]
+    public async Task Order_replay_after_ambiguous_cart_write_does_not_subtract_again()
+    {
+        var userId = $"user-{Guid.NewGuid():N}";
+        var carts = new FaultingRepository<CartEntity>(new InMemoryDocumentRepository<CartEntity>($"carts-{Guid.NewGuid():N}"));
+        var sessions = new InMemoryDocumentRepository<CheckoutSession>($"sessions-{Guid.NewGuid():N}");
+        await carts.UpsertAsync(new CartEntity
+        {
+            Id = userId, UserId = userId,
+            Items = { new CartItem { ProductId = "ordered", Quantity = 3 } }
+        });
+        using var services = OrderConsumerServices(carts, sessions);
+        var order = new OrderEntity { UserId = userId, Items = { new CartItem { ProductId = "ordered", Quantity = 1 } } };
+        var consumer = new TestOrderConsumer(services);
+        carts.FailAfter = true;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => consumer.ConsumeAsync(order));
+        await consumer.ConsumeAsync(order);
+
+        var result = (await carts.GetAsync(userId))!;
+        Assert.Equal(2, Assert.Single(result.Items).Quantity);
+        Assert.Equal(new[] { order.Id }, result.AppliedOrders);
+    }
+
+    [Fact]
+    public void Order_receipts_are_persisted_in_bson_but_not_exposed_in_json()
+    {
+        var cart = new CartEntity { Id = "user", AppliedOrders = { "order" } };
+        var persisted = BsonSerializer.Deserialize<CartEntity>(cart.ToBsonDocument());
+        var legacy = cart.ToBsonDocument();
+        legacy.Remove("AppliedOrders");
+
+        Assert.Equal(new[] { "order" }, persisted.AppliedOrders);
+        Assert.Empty(BsonSerializer.Deserialize<CartEntity>(legacy).AppliedOrders);
+        Assert.DoesNotContain("AppliedOrders", JsonSerializer.Serialize(cart));
+    }
+
+    [Theory]
+    [InlineData("""{"UserId":"user"}""")]
+    [InlineData("""{"Id":"","UserId":"user"}""")]
+    public async Task Order_without_stable_identity_does_not_change_cart(string payload)
+    {
+        var carts = new InMemoryDocumentRepository<CartEntity>($"carts-{Guid.NewGuid():N}");
+        var sessions = new InMemoryDocumentRepository<CheckoutSession>($"sessions-{Guid.NewGuid():N}");
+        await carts.UpsertAsync(new CartEntity
+        {
+            Id = "user", UserId = "user", Items = { new CartItem { ProductId = "ordered", Quantity = 1 } }
+        });
+        using var services = OrderConsumerServices(carts, sessions);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => new TestOrderConsumer(services).ConsumePayloadAsync(payload));
+
+        var cart = (await carts.GetAsync("user"))!;
+        Assert.Equal(1, Assert.Single(cart.Items).Quantity);
+        Assert.Empty(cart.AppliedOrders);
     }
 
     private static ServiceProvider OrderConsumerServices(IDocumentRepository<CartEntity> carts, IDocumentRepository<CheckoutSession> sessions)
@@ -355,6 +502,9 @@ public class CartAndWishListTests
 
         public Task ConsumeAsync(OrderEntity order) =>
             HandleAsync(new EventEnvelope(Topics.OrdersCreated, order.Id, JsonSerializer.Serialize(order)), _services, CancellationToken.None);
+
+        public Task ConsumePayloadAsync(string payload) =>
+            HandleAsync(new EventEnvelope(Topics.OrdersCreated, "order", payload), _services, CancellationToken.None);
     }
 
     [Fact]

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Nakshatra.Shared.Messaging;
 using Nakshatra.Shared.Models;
 using Nakshatra.Shared.Storage;
@@ -30,10 +31,16 @@ public class OrderStreamConsumer : EventConsumerBackgroundService
 
         if (!order.BuyNow)
         {
+            // Order.Id has a generated default, so require an identity actually present in the event.
+            using var payload = JsonDocument.Parse(envelope.Payload);
+            if (!payload.RootElement.TryGetProperty(nameof(Order.Id), out var id)
+                || id.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(id.GetString()))
+                throw new InvalidOperationException("An order id is required for cart cleanup.");
+
             var repo = scopedServices.GetRequiredService<IDocumentRepository<Nakshatra.Shared.Models.Cart>>();
-            await ShoppingState.ChangeCartAsync(repo, order.UserId, false, cart =>
+            await ShoppingState.ChangeCartAsync(repo, order.UserId, true, cart =>
             {
-                if (cart.Items.Count == 0) return StateChange.Unchanged;
+                if (cart.AppliedOrders.Contains(order.Id)) return StateChange.Unchanged;
                 foreach (var line in order.Items)
                 {
                     var item = cart.Items.FirstOrDefault(i => i.ProductId == line.ProductId);
@@ -41,6 +48,7 @@ public class OrderStreamConsumer : EventConsumerBackgroundService
                     item.Quantity -= line.Quantity;
                     if (item.Quantity <= 0) cart.Items.Remove(item);
                 }
+                cart.AppliedOrders.Add(order.Id);
                 return StateChange.Changed;
             }, ct);
         }

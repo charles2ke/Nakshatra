@@ -8,7 +8,7 @@ namespace Nakshatra.Cart.Service;
 
 public enum StateChange { Missing, Unchanged, Changed }
 
-/// <summary>Copy-on-write updates keep the cart's move receipts and changes to either document atomic.</summary>
+/// <summary>Copy-on-write updates keep cart receipts and changes to either document atomic.</summary>
 public static class ShoppingState
 {
     public static async Task<ShoppingCart> LoadCartAsync(
@@ -91,7 +91,8 @@ public static class ShoppingState
         Id = cart.Id, UserId = cart.UserId, Revision = cart.Revision,
         Items = cart.Items.Select(Copy).ToList(),
         SavedForLater = cart.SavedForLater.Select(Copy).ToList(),
-        AppliedWishListMoves = cart.AppliedWishListMoves.ToList()
+        AppliedWishListMoves = cart.AppliedWishListMoves.ToList(),
+        AppliedOrders = cart.AppliedOrders.ToList()
     };
 
     private static CartItem Copy(CartItem item) => new()

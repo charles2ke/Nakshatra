@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -60,6 +60,9 @@ function CheckoutContents() {
   const [giftCardInput, setGiftCardInput] = useState('');
   const [giftCard, setGiftCard] = useState<{ code: string; card: GiftCardBalance } | null>(null);
   const [giftCardError, setGiftCardError] = useState('');
+  const [lookingUpGiftCard, setLookingUpGiftCard] = useState(false);
+  // Guard synchronously, including submissions before disabled controls have rendered.
+  const paymentAction = useRef<'lookup' | 'payment' | null>(null);
   const [error, setError] = useState('');
   // Once placed, the order (not the cart) is what gets paid.
   const [order, setOrder] = useState<Order | null>(null);
@@ -178,16 +181,22 @@ function CheckoutContents() {
 
   async function applyGiftCard(e: FormEvent) {
     e.preventDefault();
-    if (!order) return;
+    const code = giftCardInput.trim();
+    if (!order || !code || paymentAction.current) return;
+    paymentAction.current = 'lookup';
+    setLookingUpGiftCard(true);
     setGiftCardError('');
     setGiftCard(null);
-    const code = giftCardInput.trim();
     try {
       const found = await getGiftCardBalance(code);
       if (found.currency !== order.currency) setGiftCardError(t('checkout.giftCard.otherCurrency', { currency: found.currency }));
       else if (found.balance <= 0) setGiftCardError(t('checkout.giftCard.used'));
       else setGiftCard({ code, card: found });
     } catch (err) { setGiftCardError(errorMessage(err)); }
+    finally {
+      paymentAction.current = null;
+      setLookingUpGiftCard(false);
+    }
   }
 
   const giftCardAmount = order && giftCard ? Math.min(giftCard.card.balance, order.total) : 0;
@@ -195,7 +204,8 @@ function CheckoutContents() {
   const coveredByGiftCard = !!giftCard && amountDue === 0;
 
   async function handlePay() {
-    if (!currentUser || !order) return;
+    if (!currentUser || !order || paymentAction.current) return;
+    paymentAction.current = 'payment';
     setError('');
     setLoading(true);
     try {
@@ -210,7 +220,10 @@ function CheckoutContents() {
       });
       navigate(`/orders/${order.id}`);
     } catch (e) { setError(errorMessage(e)); }
-    setLoading(false);
+    finally {
+      paymentAction.current = null;
+      setLoading(false);
+    }
   }
 
   if (!currentUser) return <div>{t('checkout.noUser')}</div>;
@@ -441,16 +454,17 @@ function CheckoutContents() {
                 aria-label={t('giftCards.code')}
                 placeholder={t('giftCards.code')}
                 value={giftCardInput}
-                onChange={e => setGiftCardInput(e.target.value)}
+                disabled={lookingUpGiftCard || loading}
+                onChange={e => { if (!paymentAction.current) setGiftCardInput(e.target.value); }}
               />
-              <button type="submit" className="btn-secondary" data-testid="gift-card-apply" disabled={!giftCardInput.trim() || loading}>{t('checkout.couponApply')}</button>
+              <button type="submit" className="btn-secondary" data-testid="gift-card-apply" disabled={!giftCardInput.trim() || lookingUpGiftCard || loading}>{t('checkout.couponApply')}</button>
             </form>
             {giftCardError && <div className="error" role="alert" data-testid="gift-card-error">{giftCardError}</div>}
             {giftCard && (
               <div role="status" data-testid="gift-card-applied">
                 <div className="coupon-applied">
                   {t('checkout.giftCard.applied', { amount: formatCurrency(giftCardAmount, order.currency), last4: giftCard.card.last4 })}
-                  <button type="button" className="btn-link" data-testid="gift-card-remove" disabled={loading} onClick={() => { setGiftCard(null); setGiftCardInput(''); }}>{t('checkout.couponRemove')}</button>
+                  <button type="button" className="btn-link" data-testid="gift-card-remove" disabled={lookingUpGiftCard || loading} onClick={() => { if (!paymentAction.current) { setGiftCard(null); setGiftCardInput(''); } }}>{t('checkout.couponRemove')}</button>
                 </div>
                 <div>{t('checkout.giftCard.due')}: <strong data-testid="gift-card-due">{formatCurrency(amountDue, order.currency)}</strong></div>
               </div>
@@ -467,7 +481,7 @@ function CheckoutContents() {
           {method === 'UPI' && !coveredByGiftCard && (
             <input data-testid="upi-id" placeholder={t('checkout.upi.id')} value={upiId} onChange={e => setUpiId(e.target.value)} />
           )}
-          <button data-testid="pay-btn" onClick={handlePay} disabled={loading}>
+          <button data-testid="pay-btn" onClick={handlePay} disabled={lookingUpGiftCard || loading}>
             {loading ? t('checkout.paying') : t('checkout.payNow')}
           </button>
         </div>

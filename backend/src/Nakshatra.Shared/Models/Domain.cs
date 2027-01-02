@@ -110,6 +110,8 @@ public class Cart : IEntity
     public long? Revision { get; set; }
     [JsonIgnore]
     public List<string> AppliedWishListMoves { get; set; } = new();
+    [JsonIgnore]
+    public List<string> AppliedOrders { get; set; } = new();
     [BsonIgnore]
     public decimal Subtotal => Items.Sum(i => i.Price * i.Quantity);
     /// <summary>
