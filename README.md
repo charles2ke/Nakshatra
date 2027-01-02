@@ -125,6 +125,8 @@ The shopping experience follows the familiar large-marketplace patterns:
 - **Gift cards** — buy one, look up its balance, pay all or part of an order with it, and get
   refunds back on it. The browser keeps a recovery capability until the buyer confirms saving the code;
   keep browser data and retry an unresolved purchase with the original payment details rather than buying again.
+  Purchases started in separate tabs retain separate recovery records. Review another pending purchase
+  to move past an unresolved one; acknowledging a code removes only that purchase's record.
   Treat browser storage as sensitive: anyone with access to it can recover the card. Demo mode is not
   suitable for real funds.
   API clients must supply a fresh cryptographically random 32-byte lowercase hex `purchaseKey` for each

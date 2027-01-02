@@ -9,12 +9,34 @@ import { useLocale } from '../i18n/LocaleContext';
 
 type PendingPurchase = { userId: string; amount: number; currency: string; method: PaymentMethod; purchaseKey: string };
 const purchaseStorageKey = (userId: string) => `nakshatra.gift-purchase.${userId}`;
-function readPending(userId?: string): PendingPurchase | null {
-  if (!userId) return null;
+const purchaseRecordKey = (purchase: PendingPurchase) => `${purchaseStorageKey(purchase.userId)}.${purchase.purchaseKey}`;
+function readPendings(userId?: string): PendingPurchase[] {
+  if (!userId) return [];
+  const purchases: PendingPurchase[] = [];
   try {
-    const pending = JSON.parse(localStorage.getItem(purchaseStorageKey(userId)) ?? 'null') as PendingPurchase | null;
-    return pending?.userId === userId && /^[0-9a-f]{64}$/.test(pending.purchaseKey) ? pending : null;
-  } catch { return null; }
+    const legacy = purchaseStorageKey(userId);
+    const keys = [legacy, ...Object.keys(localStorage).filter(key => key.startsWith(`${legacy}.`))];
+    for (const key of keys) {
+      try {
+        const pending = JSON.parse(localStorage.getItem(key) ?? 'null') as PendingPurchase | null;
+        if (pending?.userId === userId && /^[0-9a-f]{64}$/.test(pending.purchaseKey)
+          && (key === legacy || key === purchaseRecordKey(pending))
+          && !purchases.some(p => p.purchaseKey === pending.purchaseKey)) purchases.push(pending);
+      } catch { /* Ignore malformed records without hiding other purchases. */ }
+    }
+  } catch { /* Storage may be unavailable. */ }
+  return purchases;
+}
+
+function removePending(purchase: PendingPurchase) {
+  localStorage.removeItem(purchaseRecordKey(purchase));
+  const legacy = purchaseStorageKey(purchase.userId);
+  const serialized = localStorage.getItem(legacy);
+  let stored: PendingPurchase | null;
+  try {
+    stored = JSON.parse(serialized ?? 'null') as PendingPurchase | null;
+  } catch { return; }
+  if (stored?.userId === purchase.userId && stored.purchaseKey === purchase.purchaseKey) localStorage.removeItem(legacy);
 }
 
 export default function GiftCardsPage() {
@@ -26,8 +48,10 @@ function GiftCardsContents() {
   const { currentUser } = usePersona();
   const { t, formatCurrency, formatDay } = useLocale();
   const userId = currentUser?.id;
-  const [initialPending] = useState<PendingPurchase | null>(() => readPending(userId));
+  const [initialPending] = useState<PendingPurchase | null>(() => readPendings(userId)[0] ?? null);
   const [pending, setPending] = useState<PendingPurchase | null>(initialPending);
+  const [recovery, setRecovery] = useState<PendingPurchase | null>(initialPending);
+  const [, refreshPurchases] = useState(0);
   // Both remember whose they are, so switching persona never shows someone else's cards or code.
   const [owned, setOwned] = useState<{ userId: string; cards: GiftCard[] } | null>(null);
   const [bought, setBought] = useState<{ userId: string; code: string } | null>(null);
@@ -40,6 +64,15 @@ function GiftCardsContents() {
   const [code, setCode] = useState('');
   const [balance, setBalance] = useState<GiftCardBalance | null>(null);
   const [balanceError, setBalanceError] = useState('');
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea === localStorage && (!event.key || event.key.startsWith('nakshatra.gift-purchase.')))
+        refreshPurchases(version => version + 1);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
 
   const load = useCallback(async (owner: string) => {
     const cards = await getGiftCards(owner);
@@ -56,29 +89,60 @@ function GiftCardsContents() {
   }, [userId]);
 
   useEffect(() => {
-    if (!initialPending) return;
+    if (!recovery) return;
     let active = true;
-    buyGiftCard({ ...initialPending, recoverOnly: true })
-      .then(result => { if (active) setBought({ userId: initialPending.userId, code: result.code }); })
+    buyGiftCard({ ...recovery, recoverOnly: true })
+      .then(result => { if (active) setBought({ userId: recovery.userId, code: result.code }); })
       .catch(() => { /* An unresolved charge must be retried explicitly with its original instrument. */ })
       .finally(() => { if (active) setBusy(false); });
     return () => { active = false; };
-  }, [initialPending]);
+  }, [recovery]);
 
   if (!currentUser) return <div>{t('cart.noUser')}</div>;
+
+  function selectPurchase(next: PendingPurchase | null) {
+    setPending(next);
+    setRecovery(next);
+    setBought(null);
+    setCard({});
+    if (next) {
+      setAmount(String(next.amount));
+      setCurrency(next.currency);
+      setMethod(next.method);
+    }
+    setBusy(!!next);
+  }
+
+  function advancePurchase(purchase: PendingPurchase) {
+    removePending(purchase);
+    selectPurchase(readPendings(purchase.userId)[0] ?? null);
+  }
+
+  function reviewNextPurchase() {
+    if (!pending) return;
+    const purchases = readPendings(pending.userId);
+    const index = purchases.findIndex(p => p.purchaseKey === pending.purchaseKey);
+    const next = purchases[(index + 1) % purchases.length];
+    if (next && next.purchaseKey !== pending.purchaseKey) {
+      setError('');
+      selectPurchase(next);
+    }
+  }
 
   async function handleBuy(e: FormEvent) {
     e.preventDefault();
     if (!currentUser) return;
     setError('');
     setBusy(true);
+    let purchase = pending;
     try {
-      const purchase = pending ?? {
+      purchase = pending ?? {
         userId: currentUser.id, amount: Number(amount), currency, method,
         purchaseKey: Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join(''),
       };
       // Saving the capability must succeed before any charge can be attempted.
-      localStorage.setItem(purchaseStorageKey(currentUser.id), JSON.stringify(purchase));
+      // Keep any legacy copy until acknowledgement; either copy survives an interrupted retry.
+      localStorage.setItem(purchaseRecordKey(purchase), JSON.stringify(purchase));
       setPending(purchase);
       const result = await buyGiftCard({ ...purchase, ...(method === 'Card' ? card : {}) });
       setBought({ userId: currentUser.id, code: result.code });
@@ -87,8 +151,11 @@ function GiftCardsContents() {
     } catch (err) {
       const message = errorMessage(err);
       if (message === 'The payment was declined. Start a new purchase.') {
-        localStorage.removeItem(purchaseStorageKey(currentUser.id));
-        setPending(null);
+        if (purchase) {
+          advancePurchase(purchase);
+          setError(message);
+          return;
+        }
       }
       setError(message);
     }
@@ -104,6 +171,7 @@ function GiftCardsContents() {
 
   const cards = owned?.userId === currentUser.id ? owned.cards : [];
   const limits = GIFT_CARD_LIMITS[currency];
+  const hasOtherPurchase = pending && readPendings(userId).some(p => p.purchaseKey !== pending.purchaseKey);
 
   return (
     <div data-testid="gift-cards-page">
@@ -132,14 +200,13 @@ function GiftCardsContents() {
         {method === 'Card' && <CardFields card={card} onChange={setCard} />}
         {pending && !bought && <p className="choice-note">{t('giftCards.retryPurchase')}</p>}
         <button type="submit" className="btn-primary" data-testid="gift-card-buy" disabled={busy || !!bought}>{busy ? t('checkout.paying') : pending ? t('giftCards.retry') : t('giftCards.buy')}</button>
+        {hasOtherPurchase && <button type="button" className="btn-secondary" disabled={busy} onClick={reviewNextPurchase}>{t('giftCards.reviewNextPurchase')}</button>}
       </form>
       {bought?.userId === currentUser.id && (
         <div className="notice" role="status" data-testid="gift-card-bought">
           {t('giftCards.codeReady')} <strong className="gift-card-code" data-testid="gift-card-new-code">{bought.code}</strong>
           <button type="button" className="btn-secondary" onClick={() => {
-            localStorage.removeItem(purchaseStorageKey(currentUser.id));
-            setPending(null);
-            setBought(null);
+            if (pending) advancePurchase(pending);
           }}>{t('giftCards.savedCode')}</button>
         </div>
       )}

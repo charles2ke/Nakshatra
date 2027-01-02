@@ -38,9 +38,10 @@ public class OrderPayments(
             return ChargeOutcome.Error(StatusCodes.Status400BadRequest, $"Unsupported payment method '{request.Method}'.");
         }
 
-        // Existing attempts must be recovered before checking the order or the remaining gift balance.
+        // Subscription declines are final for this order; repeat delivery must republish the same result.
+        // Other existing attempts must be recovered before checking the order or remaining gift balance.
         var existing = await attempts.GetAsync(request.OrderId, ct);
-        if (existing is not null && !(existing.State == "Declined" && existing.EventPublished))
+        if (existing is not null && !(existing.State == "Declined" && existing.EventPublished && !existing.Subscription))
         {
             if (existing.Version == 1 && !MatchesAttempt(existing, request))
                 return ChargeOutcome.Error(StatusCodes.Status409Conflict, "A different payment attempt already exists for this order.");
@@ -145,7 +146,7 @@ public class OrderPayments(
             intended.Revision = existing.Revision + 1;
             var revision = existing.Revision;
             if (!await attempts.TryReplaceAsync(a => a.Id == order.Id && a.Revision == revision
-                && a.State == "Declined" && a.EventPublished && a.Owner == "", intended, ct))
+                && a.State == "Declined" && a.EventPublished && !a.Subscription && a.Owner == "", intended, ct))
             {
                 return ChargeOutcome.Error(StatusCodes.Status409Conflict, "A payment attempt is already in progress.");
             }
@@ -203,6 +204,8 @@ public class OrderPayments(
         var request = attempt.ReplayRequest ?? initialRequest;
         if (attempt.State == "Compensated")
             return ChargeOutcome.Error(StatusCodes.Status409Conflict, "This order was cancelled.");
+        if (attempt.State == "Declined" && attempt.ProviderPayment is null)
+            return ChargeOutcome.Error(StatusCodes.Status409Conflict, "The gift card balance changed and no longer covers this amount.");
         if (attempt.State == "Pending" && attempt.RequiresProvider && attempt.ProviderName != provider.Name)
             return ChargeOutcome.Error(StatusCodes.Status503ServiceUnavailable, "The original payment provider is unavailable for reconciliation.");
         if (attempt.State == "Pending" && !attempt.AuthorizationStarted)

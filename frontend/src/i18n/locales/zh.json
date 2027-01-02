@@ -528,6 +528,7 @@
   "giftCards.codeOnce": "您的礼品卡已生成。请立即复制卡号，之后不再显示：",
   "giftCards.codeReady": "您的礼品卡已生成。继续之前请保存卡号：",
   "giftCards.savedCode": "我已保存卡号",
+  "giftCards.reviewNextPurchase": "查看另一笔待处理的购买",
   "giftCards.retry": "重试购买",
   "giftCards.retryPurchase": "有一笔购买尚未确认，请勿再次购买。提供商支持时，仅使用令牌的付款可用原令牌重试；其他状态不明的付款请联系支持人员。保存卡号前请保留此浏览器的数据。",
   "giftCards.balanceTitle": "查询余额",

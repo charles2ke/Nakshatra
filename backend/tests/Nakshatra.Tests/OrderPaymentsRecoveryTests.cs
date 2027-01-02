@@ -76,6 +76,78 @@ public class OrderPaymentsRecoveryTests
     }
 
     [Fact]
+    public async Task Published_subscription_decline_is_replayed_without_another_authorization()
+    {
+        var fixture = new Fixture(30);
+        fixture.Order.SubscriptionId = "subscription";
+        fixture.Provider.Results.Enqueue(new GatewayResult(false, "", "declined"));
+        fixture.Publisher.FailNext = true;
+        var request = fixture.Request(null, "pm_decline");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.ChargeAsync(request, default));
+        var first = await fixture.Service.ChargeAsync(request, default);
+        var failed = Assert.IsType<PaymentEntity>(first.Body);
+        Assert.Equal(400, first.StatusCode);
+        Assert.Equal(PaymentStatus.Failed, failed.Status);
+
+        // The order can still be awaiting the failure event when the due event repeats.
+        var repeated = await fixture.Service.ChargeAsync(request, default);
+        Assert.Equal(400, repeated.StatusCode);
+        Assert.Equal(failed.Id, Assert.IsType<PaymentEntity>(repeated.Body).Id);
+        Assert.Equal(409, (await fixture.Service.ChargeAsync(request with { PaymentMethodToken = "pm_other" }, default)).StatusCode);
+        fixture.Order.Status = OrderStatus.Cancelled;
+        Assert.Equal(failed.Id, Assert.IsType<PaymentEntity>((await fixture.Service.ChargeAsync(request, default)).Body).Id);
+
+        Assert.Single(fixture.Provider.Calls);
+        Assert.Single(await fixture.Payments.ListAsync());
+        Assert.Equal(3, fixture.Publisher.Published.Count);
+        Assert.All(fixture.Publisher.Published, p => Assert.Equal(failed.Id, Assert.IsType<PaymentEntity>(p).Id));
+    }
+
+    [Fact]
+    public async Task Concurrent_subscription_decline_replays_remain_exclusive()
+    {
+        var fixture = new Fixture(30);
+        fixture.Order.SubscriptionId = "subscription";
+        fixture.Provider.Results.Enqueue(new GatewayResult(false, "", "declined"));
+        var request = fixture.Request(null, "pm_decline");
+        Assert.Equal(400, (await fixture.Service.ChargeAsync(request, default)).StatusCode);
+
+        fixture.Publisher.Block = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Publisher.Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstReplay = fixture.Service.ChargeAsync(request, default);
+        await fixture.Publisher.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(409, (await fixture.Service.ChargeAsync(request, default)).StatusCode);
+        fixture.Publisher.Block.SetResult();
+
+        Assert.Equal(400, (await firstReplay).StatusCode);
+        Assert.Single(fixture.Provider.Calls);
+        Assert.Single(await fixture.Payments.ListAsync());
+        Assert.Equal(2, fixture.Publisher.Published.Count);
+    }
+
+    [Fact]
+    public async Task Subscription_gift_balance_decline_without_provider_result_remains_terminal()
+    {
+        var fixture = new Fixture(30);
+        fixture.Order.SubscriptionId = "subscription";
+        var code = await fixture.Card(30);
+        var card = (await fixture.Ledger.FindAsync(code, default))!;
+        var request = fixture.Request(code, null) with { Method = "GiftCard" };
+        await fixture.Attempts.TryCreateAsync(new PaymentAttempt
+        {
+            Id = fixture.Order.Id, Version = 1, Subscription = true, State = "Declined", EventPublished = true,
+            OrderTotal = fixture.Order.Total, OrderCurrency = fixture.Order.Currency,
+            InputUserId = request.UserId, InputMethod = request.Method, GiftCardId = card.Id,
+            GiftCardAmount = 30, RequiresProvider = false
+        });
+
+        Assert.Equal(409, (await fixture.Service.ChargeAsync(request, default)).StatusCode);
+        Assert.Empty(fixture.Provider.Calls);
+        Assert.Empty(fixture.Publisher.Published);
+    }
+
+    [Fact]
     public async Task Concurrent_authorization_is_exclusive_and_unknown_result_replays_original_parameters()
     {
         var fixture = new Fixture(30);
@@ -335,15 +407,21 @@ public class OrderPaymentsRecoveryTests
     {
         public bool FailNext { get; set; }
         public List<object> Published { get; } = [];
-        public Task PublishAsync<T>(string topic, string key, T payload, CancellationToken ct = default)
+        public TaskCompletionSource? Block { get; set; }
+        public TaskCompletionSource? Entered { get; set; }
+        public async Task PublishAsync<T>(string topic, string key, T payload, CancellationToken ct = default)
         {
             if (FailNext)
             {
                 FailNext = false;
                 throw new InvalidOperationException("Publish failed");
             }
+            if (Block is not null)
+            {
+                Entered?.TrySetResult();
+                await Block.Task;
+            }
             Published.Add(payload!);
-            return Task.CompletedTask;
         }
     }
 

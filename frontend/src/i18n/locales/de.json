@@ -528,6 +528,7 @@
   "giftCards.codeOnce": "Ihre Geschenkkarte ist bereit. Kopieren Sie den Code jetzt, er wird nicht noch einmal angezeigt:",
   "giftCards.codeReady": "Ihre Geschenkkarte ist bereit. Speichern Sie den Code, bevor Sie fortfahren:",
   "giftCards.savedCode": "Ich habe den Code gespeichert",
+  "giftCards.reviewNextPurchase": "Einen anderen ausstehenden Kauf überprüfen",
   "giftCards.retry": "Kauf erneut versuchen",
   "giftCards.retryPurchase": "Ein Kauf ist ungeklärt. Kaufen Sie nicht zweimal. Token-Zahlungen können mit dem ursprünglichen Token wiederholt werden, sofern der Anbieter dies unterstützt; wenden Sie sich sonst an den Support. Bewahren Sie die Browserdaten auf, bis Sie den Code gespeichert haben.",
   "giftCards.balanceTitle": "Guthaben prüfen",

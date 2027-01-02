@@ -528,6 +528,7 @@
   "giftCards.codeOnce": "Your gift card is ready. Copy the code now, it won't be shown again:",
   "giftCards.codeReady": "Your gift card is ready. Save this code before continuing:",
   "giftCards.savedCode": "I saved the code",
+  "giftCards.reviewNextPurchase": "Review another pending purchase",
   "giftCards.retry": "Retry purchase",
   "giftCards.retryPurchase": "A purchase is unresolved. Do not start a second purchase. Token-only payments may be retried with the original token when the provider supports it; other unknown payments require support. Keep this browser's data until you save the code.",
   "giftCards.balanceTitle": "Check a balance",

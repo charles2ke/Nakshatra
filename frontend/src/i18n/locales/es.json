@@ -528,6 +528,7 @@
   "giftCards.codeOnce": "Tu tarjeta regalo está lista. Copia el código ahora, no se volverá a mostrar:",
   "giftCards.codeReady": "Tu tarjeta regalo está lista. Guarda el código antes de continuar:",
   "giftCards.savedCode": "He guardado el código",
+  "giftCards.reviewNextPurchase": "Revisar otra compra pendiente",
   "giftCards.retry": "Reintentar compra",
   "giftCards.retryPurchase": "Hay una compra pendiente. No inicies otra compra. Los pagos con token pueden reintentarse con el token original si el proveedor lo permite; para otros pagos inciertos, contacta con soporte. Conserva los datos del navegador hasta guardar el código.",
   "giftCards.balanceTitle": "Consultar un saldo",
