@@ -1,7 +1,11 @@
+using System.Linq.Expressions;
 using System.Net;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using MongoDB.Bson;
+using MongoDB.Bson.Serialization;
+using MongoDB.Driver;
 using Nakshatra.Payment.Service;
 using Nakshatra.Shared.Http;
 using Nakshatra.Shared.Messaging;
@@ -98,6 +102,7 @@ public class LateCaptureRefundTests
         var stored = (await fixture.Payments.GetAsync(payment.Id))!;
         Assert.Equal(PaymentStatus.Refunded, stored.Status);
         Assert.False(stored.RefundEventPublished);
+        Assert.Equal(BsonBoolean.False, stored.ToBsonDocument()["RefundEventPublished"]);
 
         fixture.LookupAvailable = false;
         await fixture.Scan();
@@ -106,6 +111,44 @@ public class LateCaptureRefundTests
         Assert.True((await fixture.Payments.GetAsync(payment.Id))!.RefundEventPublished);
         Assert.Single(fixture.Publisher.Events);
         Assert.Equal(1, fixture.Provider.Calls);
+    }
+
+    [Fact]
+    public async Task Reconciliation_mongo_filter_selects_explicitly_unpublished_refunds_only()
+    {
+        var fixture = new Fixture();
+        await fixture.Scan();
+
+        FilterDefinition<PaymentEntity> filter = fixture.Payments.LastPredicate!;
+        var registry = BsonSerializer.SerializerRegistry;
+        var rendered = filter.Render(new RenderArgs<PaymentEntity>(registry.GetSerializer<PaymentEntity>(), registry));
+        var branches = rendered["$or"].AsBsonArray.Select(value => value.AsBsonDocument).ToList();
+        var refundBranch = Assert.Single(branches, branch => branch.Contains("RefundEventPublished"));
+        Assert.Equal(BsonBoolean.False, refundBranch["RefundEventPublished"]);
+        Assert.Equal(2, branches.Count);
+        var statusFilter = Builders<PaymentEntity>.Filter.Eq(p => p.Status, PaymentStatus.Refunded);
+        var status = statusFilter.Render(new RenderArgs<PaymentEntity>(registry.GetSerializer<PaymentEntity>(), registry));
+        Assert.Equal(status["Status"], refundBranch["Status"]);
+
+        var legacy = new PaymentEntity { Status = PaymentStatus.Refunded }.ToBsonDocument();
+        legacy.Remove("RefundEventPublished");
+        Assert.False(BsonSerializer.Deserialize<PaymentEntity>(legacy).RefundEventPublished);
+        Assert.False(legacy.Contains("RefundEventPublished"));
+    }
+
+    [Fact]
+    public async Task Already_published_refund_is_not_published_again()
+    {
+        var fixture = new Fixture();
+        await fixture.Payments.UpsertAsync(new PaymentEntity
+        {
+            Id = "published", Status = PaymentStatus.Refunded, RefundEventPublished = true
+        });
+
+        await fixture.Scan();
+
+        Assert.Empty(fixture.Publisher.Events);
+        Assert.Equal(0, fixture.Provider.Calls);
     }
 
     [Fact]
@@ -153,7 +196,7 @@ public class LateCaptureRefundTests
 
     private sealed class Fixture
     {
-        public readonly IDocumentRepository<PaymentEntity> Payments = new InMemoryDocumentRepository<PaymentEntity>(Guid.NewGuid().ToString());
+        public readonly CapturingPaymentRepository Payments = new();
         public readonly IDocumentRepository<GiftCard> Cards = new InMemoryDocumentRepository<GiftCard>(Guid.NewGuid().ToString());
         public readonly CapturingPublisher Publisher = new();
         public readonly ProviderStub Provider = new();
@@ -174,7 +217,7 @@ public class LateCaptureRefundTests
                     : new HttpResponseMessage(HttpStatusCode.ServiceUnavailable))),
                 new ConfigurationBuilder().Build(), NullLogger<OrderClient>.Instance);
             using var services = new ServiceCollection()
-                .AddSingleton(Payments)
+                .AddSingleton<IDocumentRepository<PaymentEntity>>(Payments)
                 .AddSingleton<IEventPublisher>(Publisher)
                 .AddSingleton<IPaymentProvider>(Provider)
                 .AddSingleton(GiftCards)
@@ -182,6 +225,25 @@ public class LateCaptureRefundTests
                 .BuildServiceProvider();
             await RefundOnLateCaptureConsumer.ReconcileAsync(services, NullLogger.Instance);
         }
+    }
+
+    private sealed class CapturingPaymentRepository : IDocumentRepository<PaymentEntity>
+    {
+        private readonly IDocumentRepository<PaymentEntity> inner = new InMemoryDocumentRepository<PaymentEntity>(Guid.NewGuid().ToString());
+        public Expression<Func<PaymentEntity, bool>>? LastPredicate { get; private set; }
+
+        public Task<IReadOnlyList<PaymentEntity>> ListAsync(CancellationToken ct = default) => inner.ListAsync(ct);
+        public Task<PaymentEntity?> GetAsync(string id, CancellationToken ct = default) => inner.GetAsync(id, ct);
+        public Task<IReadOnlyList<PaymentEntity>> FindAsync(Expression<Func<PaymentEntity, bool>> predicate, CancellationToken ct = default)
+        {
+            LastPredicate = predicate;
+            return inner.FindAsync(predicate, ct);
+        }
+        public Task<PaymentEntity> UpsertAsync(PaymentEntity entity, CancellationToken ct = default) => inner.UpsertAsync(entity, ct);
+        public Task<bool> TryCreateAsync(PaymentEntity entity, CancellationToken ct = default) => inner.TryCreateAsync(entity, ct);
+        public Task<bool> TryReplaceAsync(Expression<Func<PaymentEntity, bool>> predicate, PaymentEntity entity, CancellationToken ct = default)
+            => inner.TryReplaceAsync(predicate, entity, ct);
+        public Task<bool> DeleteAsync(string id, CancellationToken ct = default) => inner.DeleteAsync(id, ct);
     }
 
     private sealed class ProviderStub : IPaymentProvider

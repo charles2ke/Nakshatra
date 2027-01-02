@@ -103,6 +103,72 @@ public partial class OrderLifecycleTests
     }
 
     [Fact]
+    public void Canadian_regional_override_is_used_in_a_province_without_provincial_tax()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Tax:Rates:CA"] = "0.06",
+                ["Tax:Rates:CA-AB"] = "0.075"
+            })
+            .Build();
+        var calculator = new TaxCalculator(configuration);
+
+        var regional = Assert.Single(calculator.Calculate("CA", "AB", goods: 100m, services: 10m, decimals: 2).Lines);
+        Assert.Equal(("GST", "CA", 0.075m, 8.25m), (regional.Name, regional.Jurisdiction, regional.Rate, regional.Amount));
+
+        var countryOnlyConfiguration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Tax:Rates:CA"] = "0.06" })
+            .Build();
+        var countryOnly = Assert.Single(new TaxCalculator(countryOnlyConfiguration)
+            .Calculate("CA", "Alberta", goods: 100m, services: 10m, decimals: 2).Lines);
+        Assert.Equal(("GST", "CA", 0.06m, 6.60m), (countryOnly.Name, countryOnly.Jurisdiction, countryOnly.Rate, countryOnly.Amount));
+    }
+
+    [Fact]
+    public void Canadian_hst_override_falls_back_to_country_rate_after_regional_rate()
+    {
+        var regionalConfiguration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Tax:Rates:CA"] = "0.06",
+                ["Tax:Rates:CA-ON"] = "0.17"
+            })
+            .Build();
+        var regional = Assert.Single(new TaxCalculator(regionalConfiguration)
+            .Calculate("CA", "ON", goods: 100m, services: 10m, decimals: 2).Lines);
+        Assert.Equal(("HST", "CA-ON", 0.17m, 18.70m), (regional.Name, regional.Jurisdiction, regional.Rate, regional.Amount));
+
+        var countryConfiguration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Tax:Rates:CA"] = "0.06" })
+            .Build();
+        var countryFallback = Assert.Single(new TaxCalculator(countryConfiguration)
+            .Calculate("CA", "ON", goods: 100m, services: 10m, decimals: 2).Lines);
+        Assert.Equal(
+            ("HST", "CA-ON", 0.06m, 6.60m),
+            (countryFallback.Name, countryFallback.Jurisdiction, countryFallback.Rate, countryFallback.Amount));
+    }
+
+    [Fact]
+    public void Canadian_pst_regional_override_does_not_replace_country_gst_rate()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Tax:Rates:CA"] = "0.06",
+                ["Tax:Rates:CA-BC"] = "0.08"
+            })
+            .Build();
+
+        var lines = new TaxCalculator(configuration).Calculate("CA", "BC", goods: 100m, services: 10m, decimals: 2).Lines;
+
+        Assert.Collection(
+            lines,
+            line => Assert.Equal(("GST", "CA", 0.06m, 6.60m), (line.Name, line.Jurisdiction, line.Rate, line.Amount)),
+            line => Assert.Equal(("PST", "CA-BC", 0.08m, 8.80m), (line.Name, line.Jurisdiction, line.Rate, line.Amount)));
+    }
+
+    [Fact]
     public async Task Mixed_currency_carts_are_quoted_and_ordered_in_the_chosen_currency()
     {
         using var catalog = TestHosts.Create<CatalogService>();
@@ -201,6 +267,74 @@ public partial class OrderLifecycleTests
         var order = (await response.Content.ReadFromJsonAsync<OrderEntity>(ServiceDefaults.JsonOptions))!;
         Assert.Equal(111m, order.Total);
         Assert.Equal(quote.GetProperty("total").GetDecimal(), order.Total);
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("JPY", false)]
+    [InlineData("USD", false)]
+    [InlineData("USD", true)]
+    [InlineData("JPY", true)]
+    public async Task Fractional_zero_decimal_catalog_prices_are_rejected_before_quote_or_order(string? currency, bool mixed)
+    {
+        using var catalog = TestHosts.Create<CatalogService>();
+        using var orders = OrderServiceUsing(catalog);
+        using var catalogClient = catalog.CreateClient();
+        using var client = orders.CreateClient();
+        var productResponse = await catalogClient.PostAsJsonAsync("/api/products", new Product
+        {
+            Name = "Fractional yen", Category = "Electronics", Price = 10.5m,
+            Currency = "JPY", Stock = 5, VendorId = SeedData.VendorAuroraId
+        }, ServiceDefaults.JsonOptions);
+        productResponse.EnsureSuccessStatusCode();
+        var product = (await productResponse.Content.ReadFromJsonAsync<Product>(ServiceDefaults.JsonOptions))!;
+        var lines = new List<object> { new { productId = product.Id, quantity = 1 } };
+        Product? dollars = null;
+        if (mixed)
+        {
+            dollars = await CreateProductAsync(catalogClient, stock: 5);
+            lines.Insert(0, new { productId = dollars.Id, quantity = 1 });
+        }
+
+        var checkout = new { userId = $"user-{Guid.NewGuid():N}", items = lines, currency };
+        foreach (var endpoint in new[] { "/api/orders/quote", "/api/orders" })
+        {
+            var response = await client.PostAsJsonAsync(endpoint, checkout);
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            var body = await response.Content.ReadAsStringAsync();
+            Assert.Contains(product.Id, body);
+            Assert.Contains("JPY", body);
+        }
+
+        Assert.Equal(5, (await GetProductAsync(catalogClient, product.Id)).Stock);
+        if (dollars is not null) Assert.Equal(5, (await GetProductAsync(catalogClient, dollars.Id)).Stock);
+    }
+
+    [Fact]
+    public async Task Fractional_two_decimal_catalog_price_can_be_converted_to_yen()
+    {
+        using var catalog = TestHosts.Create<CatalogService>();
+        using var orders = OrderServiceUsing(catalog);
+        using var catalogClient = catalog.CreateClient();
+        using var client = orders.CreateClient();
+        var productResponse = await catalogClient.PostAsJsonAsync("/api/products", new Product
+        {
+            Name = "Fractional dollars", Category = "Electronics", Price = 10.5m,
+            Currency = "USD", Stock = 5, VendorId = SeedData.VendorAuroraId
+        }, ServiceDefaults.JsonOptions);
+        productResponse.EnsureSuccessStatusCode();
+        var product = (await productResponse.Content.ReadFromJsonAsync<Product>(ServiceDefaults.JsonOptions))!;
+        var checkout = new { userId = $"user-{Guid.NewGuid():N}", items = new[] { new { productId = product.Id, quantity = 1 } }, currency = "JPY" };
+
+        var quoteResponse = await client.PostAsJsonAsync("/api/orders/quote", checkout);
+        Assert.Equal(HttpStatusCode.OK, quoteResponse.StatusCode);
+        var quote = await quoteResponse.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(1575m, quote.GetProperty("subtotal").GetDecimal());
+        var orderResponse = await client.PostAsJsonAsync("/api/orders", checkout);
+        Assert.Equal(HttpStatusCode.Created, orderResponse.StatusCode);
+        var order = (await orderResponse.Content.ReadFromJsonAsync<OrderEntity>(ServiceDefaults.JsonOptions))!;
+        Assert.Equal(quote.GetProperty("total").GetDecimal(), order.Total);
+        Assert.Equal(10.5m, Assert.Single(order.Items).OriginalPrice);
     }
 
     [Theory]

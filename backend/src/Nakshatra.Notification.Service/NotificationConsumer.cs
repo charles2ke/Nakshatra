@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Nakshatra.Shared.Messaging;
+using Nakshatra.Shared.Models;
 using Nakshatra.Shared.Storage;
 
 namespace Nakshatra.Notification.Service;
@@ -126,10 +127,16 @@ public static class NotificationComposer
 
     private static Notification ComposePaymentNotification(JsonElement root, EventEnvelope envelope)
     {
-        var captured = GetString(root, "status") == "Captured";
+        var paymentId = GetPaymentString(root, "id", "Id");
+        var status = GetPaymentStatus(root);
+        var captured = status == nameof(PaymentStatus.Captured);
         return new Notification
         {
-            UserId = GetString(root, "userId"),
+            // A payment may be published again, or later refunded under the same payment id.
+            Id = !string.IsNullOrWhiteSpace(paymentId) && !string.IsNullOrWhiteSpace(status)
+                ? $"payment:{paymentId.Length}:{paymentId}:{status}"
+                : Guid.NewGuid().ToString("N"),
+            UserId = GetPaymentString(root, "userId", "UserId"),
             Title = captured ? "Payment successful" : "Payment issue",
             Body = captured
                 ? $"Your payment for order {envelope.Key} was captured."
@@ -139,6 +146,28 @@ public static class NotificationComposer
             Channel = captured ? NotificationChannel.Email : NotificationChannel.Sms,
             Severity = captured ? NotificationSeverity.Info : NotificationSeverity.Warning
         };
+    }
+
+    private static string GetPaymentStatus(JsonElement root)
+    {
+        if (!root.TryGetProperty("status", out var value) && !root.TryGetProperty("Status", out value))
+            return string.Empty;
+
+        var status = value.ValueKind switch
+        {
+            JsonValueKind.String => value.GetString() ?? string.Empty,
+            JsonValueKind.Number => value.ToString(),
+            _ => string.Empty
+        };
+        return Enum.TryParse<PaymentStatus>(status, true, out var parsed) && Enum.IsDefined(parsed)
+            ? parsed.ToString()
+            : status;
+    }
+
+    private static string GetPaymentString(JsonElement root, string camelCase, string pascalCase)
+    {
+        var value = GetString(root, camelCase);
+        return value.Length > 0 ? value : GetString(root, pascalCase);
     }
 
     private static string GetString(JsonElement root, string property)

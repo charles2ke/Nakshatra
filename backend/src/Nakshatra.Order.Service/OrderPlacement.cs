@@ -188,6 +188,12 @@ public class OrderCheckout(
                 return (items, null, CheckoutFailure.BadRequest($"Product '{line.ProductId}' was not found."));
             }
 
+            if (CurrencyConverter.DecimalsOf(product.Currency) == 0 && product.Price != decimal.Truncate(product.Price))
+            {
+                return (items, null, CheckoutFailure.BadRequest(
+                    $"Product '{product.Id}' has a fractional price in zero-decimal currency '{product.Currency}'."));
+            }
+
             items.Add(new CartItem
             {
                 ProductId = product.Id,

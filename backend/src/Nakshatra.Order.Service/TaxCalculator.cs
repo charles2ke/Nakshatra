@@ -110,13 +110,19 @@ public class TaxCalculator(IConfiguration configuration)
         {
             if (CanadaHst.TryGetValue(regionCode, out var hst))
             {
-                return Result(Line("HST", Place(countryCode, regionCode), Configured(countryCode, regionCode) ?? hst, everything));
+                var rate = Configured(countryCode, regionCode) ?? Configured(countryCode) ?? hst;
+                return Result(Line("HST", Place(countryCode, regionCode), rate, everything));
             }
 
-            var gst = Line("GST", "CA", Configured(countryCode) ?? 0.05m, everything);
-            return CanadaPst.TryGetValue(regionCode, out var pst)
-                ? Result(gst, Line(regionCode == "QC" ? "QST" : "PST", Place(countryCode, regionCode), Configured(countryCode, regionCode) ?? pst, everything))
-                : Result(gst);
+            if (CanadaPst.TryGetValue(regionCode, out var pst))
+            {
+                return Result(
+                    Line("GST", "CA", Configured(countryCode) ?? 0.05m, everything),
+                    Line(regionCode == "QC" ? "QST" : "PST", Place(countryCode, regionCode), Configured(countryCode, regionCode) ?? pst, everything));
+            }
+
+            var gstRate = Configured(countryCode, regionCode) ?? Configured(countryCode) ?? 0.05m;
+            return Result(Line("GST", "CA", gstRate, everything));
         }
 
         if (Vat.TryGetValue(countryCode, out var vat))

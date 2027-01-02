@@ -37,8 +37,9 @@ public class RefundOnLateCaptureConsumer(IServiceScopeFactory scopes, ILogger<Re
         var publisher = services.GetRequiredService<IEventPublisher>();
         var provider = services.GetRequiredService<IPaymentProvider>();
         var giftCards = services.GetRequiredService<GiftCardLedger>();
+        // Equality excludes legacy Mongo documents without the acknowledgement field.
         var captures = await payments.FindAsync(p => p.Status == PaymentStatus.Captured
-            || (p.Status == PaymentStatus.Refunded && !p.RefundEventPublished), ct);
+            || (p.Status == PaymentStatus.Refunded && p.RefundEventPublished == false), ct);
 
         foreach (var payment in captures)
         {
