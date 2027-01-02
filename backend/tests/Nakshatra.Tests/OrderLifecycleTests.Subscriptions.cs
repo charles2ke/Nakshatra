@@ -130,6 +130,36 @@ public partial class OrderLifecycleTests
         Assert.Equal($"{id}-1", subscription.GetProperty("pendingOrderId").GetString());
     }
 
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(30)]
+    public async Task Resuming_a_pending_renewal_preserves_its_billing_schedule(int daysUntilNextBilling)
+    {
+        await using var shop = await SubscriptionShop.CreateAsync(stock: 1);
+        using var scope = shop.Services.CreateScope();
+        var subscriptions = scope.ServiceProvider.GetRequiredService<IDocumentRepository<Subscription>>();
+        var billing = scope.ServiceProvider.GetRequiredService<SubscriptionBilling>();
+        var now = DateTime.UtcNow;
+        var subscription = new Subscription
+        {
+            UserId = shop.UserId, Status = SubscriptionStatus.Paused,
+            PendingOrderId = $"order-{Guid.NewGuid():N}", LastError = "Previously out of stock",
+            AnchorAt = now.AddMonths(-1), NextBillingAt = now.AddDays(daysUntilNextBilling)
+        };
+        await subscriptions.UpsertAsync(subscription);
+
+        var resumed = await billing.ResumeAsync(subscription.Id, now, CancellationToken.None);
+        Assert.NotNull(resumed);
+        Assert.Equal(SubscriptionStatus.Active, resumed.Status);
+        Assert.Equal(subscription.AnchorAt, resumed.AnchorAt);
+        Assert.Equal(subscription.NextBillingAt, resumed.NextBillingAt);
+        Assert.Equal(subscription.PendingOrderId, resumed.PendingOrderId);
+        await billing.PaymentSucceededAsync(new OrderEntity { Id = subscription.PendingOrderId, SubscriptionId = subscription.Id }, CancellationToken.None);
+        var settled = (await subscriptions.GetAsync(subscription.Id))!;
+        Assert.Equal(subscription.NextBillingAt, settled.NextBillingAt);
+        Assert.Empty(settled.PendingOrderId);
+    }
+
     [Fact]
     public async Task A_charge_without_an_answer_is_given_up_after_the_payment_timeout()
     {
@@ -170,6 +200,7 @@ public partial class OrderLifecycleTests
         public HttpClient Catalog { get; }
         public HttpClient Orders { get; }
         public HttpClient Payments { get; }
+        public IServiceProvider Services => _orderHost.Services;
         public Product Product { get; private set; } = new();
         public string UserId { get; } = $"user-{Guid.NewGuid():N}";
 

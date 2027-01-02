@@ -297,7 +297,7 @@ public class SubscriptionBilling(
             }
 
             // A delivery that could not be charged was cancelled, so resuming orders it again right away.
-            if (s.NextBillingAt <= now || s.LastError.Length > 0)
+            if (s.PendingOrderId.Length == 0 && (s.NextBillingAt <= now || s.LastError.Length > 0))
             {
                 s.AnchorAt = now;
                 s.NextBillingAt = now;
